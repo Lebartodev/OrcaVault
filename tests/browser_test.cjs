@@ -1,0 +1,157 @@
+// Тест развёрнутой страницы без пользовательского профиля браузера.
+const {chromium}=require('playwright');
+const {spawn}=require('node:child_process');
+const readline=require('node:readline');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const dir=path.join(__dirname,'evidence');
+fs.mkdirSync(dir,{recursive:true});
+async function run(){
+ const proc=spawn(process.argv[2]||'python',['-B','-X','utf8','-m','tests.web_host'],{cwd:path.join(__dirname,'..'),stdio:['pipe','pipe','inherit'],windowsHide:true});
+ const lines=readline.createInterface({input:proc.stdout,crlfDelay:Infinity})[Symbol.asyncIterator]();
+ let browser;
+ try{
+  const html=JSON.parse((await lines.next()).value);
+  browser=await chromium.launch({channel:'msedge',headless:true});
+  const p=await browser.newPage({viewport:{width:1480,height:900},locale:'ru-RU',offline:true});
+  p.setDefaultTimeout(4500);
+  const errors=[];
+  p.on('pageerror',e=>{errors.push(e.message);console.error(String(e),e.stack)});
+  await p.exposeFunction('requestToHost',async req=>{
+    proc.stdin.write(JSON.stringify(req)+'\n');
+    return JSON.parse((await lines.next()).value)
+  });
+  await p.evaluate(()=>{
+   let cb;
+   window.orca={onMessage(fn){cb=fn},async postMessage(req){
+    if(req.action==='poll')return;
+    cb(await window.requestToHost(req))
+   }}
+  });
+  const loc=s=>p.locator(s);
+  const click=async (text,s='#main')=>loc(s).getByRole('button',{name:text,exact:true}).click();
+  const nav=async k=>click(k,'#nav');
+  const idle=async()=>p.waitForFunction(()=>!busy);
+  const shot=async n=>{
+   await idle(); await p.mouse.move(1,1);
+   await p.screenshot({path:path.join(dir,n+'.png')})
+  };
+  await p.setContent(html);
+  await loc('.dash').waitFor();
+  assert.equal(await loc('#nav button').count(),6);
+  assert.equal(await loc('[data-block]').count(),7);
+  assert.equal(await loc('.recent .item').count(),5);
+  assert.equal(await loc('.devices .item').count(),2);
+  await shot('01-overview-ru');
+  await nav('Профили');
+  assert.equal(await loc('#profiles th').count(),8);
+  const row=loc('[data-key="process/OV Child"]');
+  await row.locator('.name b').click();
+  await loc('#detail').waitFor();
+  assert.match(await loc('#detail').innerText(),/0.16/);
+  const draw=async width=>{
+   await p.setViewportSize({width,height:820});
+   const measure=await p.evaluate(()=>{
+    const s=document.querySelector('#sheet'),panel=document.querySelector('#detail'),grid=document.querySelector('#profiles');
+    const before=panel.getBoundingClientRect();
+    s.scrollLeft=s.scrollWidth;
+    const end=grid.getBoundingClientRect().right<=s.getBoundingClientRect().right+1;s.scrollLeft=0;
+    return {viewport:innerWidth,table:grid.offsetWidth,area:s.clientWidth,panel:panel.clientWidth,end,overflow:document.documentElement.scrollWidth>innerWidth,
+     overlap:s.getBoundingClientRect().right>before.left+1,
+     clipped:[...document.querySelectorAll('#profiles td,#profiles th')].filter(e=>e.scrollWidth>e.clientWidth+1).length}
+   });
+   console.log(JSON.stringify(measure));assert(!measure.overflow&&measure.end&&!measure.clipped);
+   if(width>=940)assert(!measure.overlap)
+  };
+  for(const width of [1480,1280,1188,1100,960,800,1480])await draw(width);
+  await shot('02-profiles-ru');
+  await loc('#detail input[type=checkbox]').check();
+  await loc('#detail input[type=search]').fill('высота');
+  assert.match(await loc('#values').innerText(),/0.16/);
+  await click('JSON','#detail');
+  assert.match(await loc('#values pre').innerText(),/layer_height/);
+  await loc('#detail input[type=search]').fill('нет поля');
+  assert.equal(await loc('#values pre').count(),0);
+  await p.keyboard.press('Escape');
+  await row.click({button:'right'});
+  assert.equal(await loc('#popup button').count(),8);
+  await shot('03-context-ru');
+  await loc('#popup').getByRole('menuitem',{name:'Сравнить ПК и принтер'}).click();
+  assert(await loc('#dialog .diff').isVisible());
+  await p.keyboard.press('Escape');await row.focus();await p.keyboard.press('Shift+F10');
+  assert(await loc('#popup').isVisible());await p.keyboard.press('Escape');
+  const before=await loc('#profiles input:checked').count();
+  await loc('#main select').first().selectOption('process');
+  await loc('#main input[type=search]').fill('OV');
+  await click('Выбрать всё');
+  assert.equal(await loc('#profiles tr.selected').count(),5);
+  await loc('#scope button').last().click();
+  assert.match(await loc('#dialog').innerText(),/30 дней/);
+  await click('Отмена','#dialog');
+  assert.equal(await loc('#profiles input:checked').count(),2);
+  await click('Снять выделение');
+  await loc('#main select').nth(1).selectOption('local');
+  assert.equal(await loc('#profiles tbody tr').count(),2);
+  await click('Выбрать всё');
+  await loc('#scope button').nth(2).click();
+  assert.match(await loc('#dialog').innerText(),/Отправки · 2/);
+  assert.match(await loc('#dialog').innerText(),/Загрузки · 0/);
+  assert.match(await loc('#dialog').innerText(),/Удаления · 0/);
+  await click('Отмена','#dialog');
+  await nav('Журнал');assert(await loc('#main tbody tr').count()>0);
+  await nav('Профили');assert.equal(await loc('#main select').first().inputValue(),'process');
+  assert.equal(await loc('#main select').nth(1).inputValue(),'local');
+  await loc('#main input[type=search]').fill('нет совпадений');
+  await shot('04-empty-ru');
+  await click('Сбросить фильтры');assert.equal(await loc('#profiles input:checked').count(),before);
+  await loc('[data-key="filament/OV ABS"] input').click();
+  await click('Отмена','#dialog');assert.equal(await loc('#profiles input:checked').count(),before);
+  console.log('T11 OK · seven blocks, eight columns, selection scope, cancel, filters');
+  await nav('Корзина');assert.equal(await loc('#main tbody tr').count(),1);
+  await click('Восстановить');await click('Отмена','#dialog');
+  await nav('Настройки');
+  await loc('select[aria-label="Тема"]').selectOption('dark');await idle();
+  assert.equal(await loc('html').getAttribute('data-theme'),'dark');
+  await loc('select[aria-label="Язык"]').selectOption('en');await idle();
+  await nav('History');
+  const history=loc('#main select').first();
+  const pid=await history.locator('option',{hasText:'OV ABS'}).getAttribute('value');
+  const second=loc('#main select').nth(1),time=loc('#main select').nth(2);
+  const b=await second.locator('option',{hasText:'PC B'}).getAttribute('value');
+  await second.selectOption(b);assert.equal(await loc('#main tbody tr').count(),1);
+  await second.selectOption('');await time.selectOption('7');
+  await history.selectOption(pid);
+  assert.equal(await loc('#main tbody tr').count(),3);
+  await loc('#main tbody input').nth(0).click();await loc('#main tbody input').nth(2).click();
+  await loc('#main .title button').click();
+  for(const k of ['added','removed','changed'])assert(await loc('[data-change='+k+']').count()>0);
+  await shot('05-compare-en-dark');await p.keyboard.press('Escape');
+  await nav('Profiles');await loc('[data-key="filament/OV ABS"] .name b').click();
+  await click('JSON','#detail');await shot('06-json-en-dark');
+  await nav('Settings');await loc('select[aria-label="Language"]').selectOption('auto');await idle();
+  await loc('select[aria-label="Versions per profile"]').selectOption("50");
+  await click('Apply');await click('Confirm','#dialog');await idle();
+  assert.equal(await p.evaluate(()=>model.limit),50);
+  await loc('select[aria-label="Theme"]').selectOption('auto');await idle();
+  await p.evaluate(()=>document.documentElement.style.setProperty('--orca-bg','#121212'));
+  await p.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
+  assert.equal(await loc('html').getAttribute('lang'),'en');
+  console.log('T12 OK · mouse, keyboard, JSON, parent differences, v1/v3, locales and themes');
+  await p.evaluate(()=>send('switch_test',{slot:'two'}));await idle();
+  assert.match(await loc('#head').innerText(),/OV Alt/);
+  await nav('History');assert.equal(await loc('#main tbody tr').count(),0);
+  await nav('Trash');assert.equal(await loc('#main tbody tr').count(),0);
+  await nav('Profiles');assert.equal(await loc('#profiles input:checked').count(),0);
+  await p.evaluate(()=>send('switch_test',{slot:'one'}));await idle();
+  await nav('Profiles');assert.equal(await loc('#profiles input:checked').count(),before);
+  await loc('[data-key="process/OV Draft"] input').click();await click('Confirm','#dialog');await idle();
+  assert.match(await loc('[data-key="process/OV Draft"]').innerText(),/Pending restart/);
+  assert.deepEqual(errors,[]);
+  console.log('T09 OK · two vaults, separate history, selection and trash. Browser',browser.version());
+ }finally{
+  proc.stdin.end();
+  if(browser)await browser.close()
+ }
+}
+run().catch(e=>{console.error(e);process.exitCode=1});

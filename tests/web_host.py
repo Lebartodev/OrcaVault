@@ -1,0 +1,53 @@
+"""Временный тестовый Host для браузерного теста. Собственный транспорт через stdin/stdout."""
+import json
+import sys
+import tempfile
+from uuid import uuid4
+from contextlib import ExitStack
+from pathlib import Path
+
+from assets import page
+from files import write, read
+from .fixtures import prepare
+from .simulator import initialize
+from .stand import connection
+from .sample import seed
+from scheduler import Scheduler
+from presenter import execute
+from .test_ui import host
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        work = Path(tmp).resolve()
+        moons = {}
+        for slot in ("one", "two"):
+            v = uuid4().hex
+            initialize(work, v)
+            moons[slot] = stack.enter_context(connection(work, v, 0, "A"))
+        for name in "AB":
+            prepare(work / name, moons["one"].vault, moons["one"].port)
+            write(work / name / ".ov-stage-c", read(work / name / ".ov-stage-b"))
+        seed(work, moons["one"])
+        root = work / "A"
+        router = Scheduler(root, moons)
+        info = host(root)
+        print(json.dumps(page()), flush=True)
+        for line in sys.stdin:
+            req = json.loads(line)
+            try:
+                if req["action"] == "hello":
+                    result = dict(hello=True, addresses={k:m.address for k,m in moons.items()}, **info)
+                else:
+                    if req["action"] == "switch_test":
+                        slot = req["slot"]
+                        info.update(slot=slot, active="OV Alt" if slot=="two" else "OV Machine")
+                        req["action"] = "connect"
+                    result = execute(router, req, info)
+            except ValueError as ex:
+                result = dict(error=str(ex))
+            print(json.dumps(result), flush=True)
+
+
+if __name__ == "__main__":
+    main()

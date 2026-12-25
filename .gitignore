@@ -1,0 +1,31 @@
+# Материалы разработки и сборки остаются локально.
+/AGENTS.md
+/CHANGELOG.md
+/ROADMAP.md
+/docs/
+/tasks/
+/probes/
+/prototype/
+/dist/
+/.local/
+evidence/
+*.zip
+
+# Локальные стенды, профили, состояние и временные файлы
+.work/
+.orcavault/
+orca_plugins/
+OrcaSlicer.conf
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.db
+*.guard
+*.tmp
+.env
+.env.*
+.venv/
+node_modules/
+*.log
+.vscode/
+.idea/
