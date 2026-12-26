@@ -87,6 +87,8 @@ class NativeWorker:
         self.epoch = self.running = 0
         self.context = self.service = self.owner = self.lease = self.thread = None
         self.stopped = self.finishing = False
+        self.restart_notice = None
+        self.language = "auto"
 
     def start(self, accounts):
         if self.thread:
@@ -130,6 +132,14 @@ class NativeWorker:
             self.invalidate()
             raise ValueError(STATE_ERROR) from None
 
+    def _update_notice(self):
+        # В UI передаём только итог проверки. Коллекции клиента принадлежат исполнителю.
+        client = self.service.router.active
+        if client and any(j.get("phase") in ("staged", "written") for j in client.pending.values()):
+            self.restart_notice = self.running, client.vault, self.language, client.online
+        else:
+            self.restart_notice = None
+
     def _process(self, epoch, request, host):
         if self.running != epoch:
             self.service.confirmation = None
@@ -140,6 +150,8 @@ class NativeWorker:
                 self.service.event(*request["event"], host)
                 return
             result = self.service.handle(request, host)
+            if "prefs" in result:
+                self.language = result["prefs"]["lang"]
         except ValueError as exc:
             result = dict(error=str(exc) if type(exc) is ValueError else STATE_ERROR)
         except (Offline, PermissionError):
@@ -147,6 +159,7 @@ class NativeWorker:
         except Exception:
             result = dict(error=STATE_ERROR)
         if "requestId" in request:
+            self._update_notice()
             self.outbox.put((epoch, dict(result, requestId=request["requestId"])))
 
     def _run(self):
@@ -167,6 +180,7 @@ class NativeWorker:
                     else:
                         try:
                             self.service.tick()
+                            self._update_notice()
                         except (OSError, ValueError, sqlite3.Error, Offline):
                             self.invalidate()
         finally:

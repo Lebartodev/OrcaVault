@@ -55,8 +55,36 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
 
     def on_load(self):
         self.worker = None
-        self.observed = None
+        self.observed = self.notified = self.exit_check = None
+        self.language = "en"
         self._event("Startup", "", "")
+
+    def _notify_restart(self):
+        if current_thread() is not main_thread() or self.worker.stopped:
+            return
+        notice = self.worker.restart_notice
+        if not notice:
+            self.notified = None
+            return
+        epoch, vault, language, online = notice
+        if not online or self.worker.epoch != epoch or vault == self.notified:
+            return
+        self.notified = vault
+        if language not in ("ru", "en"):
+            language = self.language
+        text = (
+            "OrcaVault · Получены изменения профилей. До перезапуска действуют прежние настройки. "
+            "Откройте OrcaVault перед выходом."
+            if language.lower().startswith("ru")
+            else "OrcaVault · Profile changes received. Current settings stay active until restart. "
+            "Open OrcaVault before closing Orca."
+        )
+        try:
+            ui = orca.host.ui
+            ui.push_notification(ui.NotificationLevel.RegularNotificationLevel, text)
+        except Exception:
+            # При недоступном Plater инструкция остаётся во вкладке.
+            pass
 
     def _capture(self):
         if self.worker is None:
@@ -74,6 +102,8 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
         self.worker.observe(host)
         if not startup:
             self.observed = monotonic()
+            self.language = host["language"]
+            self._notify_restart()
         return host
 
     def _failure(self, exc):
@@ -87,6 +117,8 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
         )
 
     def _event(self, event, name, mode):
+        if event != "Observe":
+            self.exit_check = None
         try:
             host = self._capture()
             self.worker.submit(dict(event=(uuid4().hex, event, name, mode)), host)
@@ -98,6 +130,20 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
             self._event(event.name, ctx.name, ctx.msg)
         elif event.name == "ProjectDirtyChanged":
             self._event(event.name, "", "")
+
+    def _verify_exit(self, epoch, reply):
+        if not self.exit_check or self.exit_check[0] != reply["requestId"]:
+            return
+        _, before = self.exit_check
+        self.exit_check = None
+        if not reply.get("online") or not reply.get("pending") or reply.get("dirty"):
+            return
+        # Пока шёл HTTP, пользователь мог изменить пресет, не переключая принтер.
+        current = self._capture()
+        if current["dirty"] or current["loaded"] != before:
+            self.worker.invalidate()
+        elif self.worker.epoch == epoch and self.worker.inbox.empty():
+            reply["exitChecked"] = True
 
     def _poll(self):
         if not self.worker:
@@ -114,8 +160,13 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
                 self.worker.invalidate()
             if self.worker.epoch != epoch:
                 reply = dict(requestId=reply["requestId"], error="Подключение сменилось")
+            else:
+                self._verify_exit(epoch, reply)
+                if self.worker.epoch != epoch:
+                    reply = dict(requestId=reply["requestId"], error="Данные изменились. Обновите список")
         except Exception as exc:
             reply = dict(requestId=reply["requestId"], error=self._failure(exc))
+        self._notify_restart()
         self.post_message(reply)
 
     def on_message(self, request):
@@ -141,6 +192,7 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
             return
         try:
             host = self._capture()
+            self.exit_check = (request.get("requestId"), host["loaded"]) if action == "manual" else None
             self.worker.submit(request, host)
         except Exception as exc:
             self.post_message(dict(requestId=request.get("requestId"), error=self._failure(exc)))

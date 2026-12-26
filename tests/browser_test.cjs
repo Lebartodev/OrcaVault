@@ -219,6 +219,10 @@ async function run(){
    orca.postMessage=req=>{
     if(req.action==='poll'||req.action==='observe')return;
     if(req.action==='connect')attempts++;
+    if(req.action==='manual'){
+     setTimeout(()=>receive({...state,exitChecked:true,requestId:req.requestId}),1200);
+     return
+    }
     const reply=attempts>=2?state:req.action==='connect'?{error:'networkPermission'}:start;
     queueMicrotask(()=>receive({...reply,requestId:req.requestId}))
    };
@@ -237,6 +241,12 @@ async function run(){
   assert.match(await loc('#alerts').innerText(),/80%/);
   assert.equal(await loc('#main [role=alert]').count(),0);
   await shot('08-budget');
+  await click('Check before closing','#syncStatus');
+  assert.match(await loc('#syncStatus').innerText(),/Sync in progress/);
+  await shot('09-check-complete');
+  assert.match(await loc('#syncStatus').innerText(),/Check complete/);
+  assert.match(await loc('#syncStatus').innerText(),/Close Orca from this tab/);
+  console.log('RC6 OK · check before closing, busy indicator and restart instructions');
   await click('Settings','#alerts');
   await loc('select[aria-label="Versions per profile"]').waitFor();
   assert.deepEqual(errors,[]);

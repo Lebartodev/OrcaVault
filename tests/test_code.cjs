@@ -362,3 +362,45 @@ for(const language of ["ru","en"]){
  assert.deepEqual(link,{action:"link_rename",pid:"pid",op:"head",target:"filament/New",generation:3,stamp:"seen",confirmed:true});
  console.log(language,"confirm or cancel a local rename OK");
 }
+
+for(const language of ["ru","en"]){
+ ctx.language=language;
+ const labels=ctx.messages[language];
+ run(`reset();busy=false;section="overview";lang=language;
+ info={native:true,active:"A",detected:""};model={
+  bound:true,active:"A",detected:"",online:true,hasInventory:true,generation:1,stamp:"one",
+  rows:[{key:"process/Old",plan:"planUpdate"}],offers:{},errors:{},versions:{},devices:{},trash:[],
+  pending:1,queued:0,bytes:500,limit:25,vault:"one",address:"http://lab.local"
+ };render()`);
+ const state=run('model');
+ const status=()=>elements.syncStatus?.find().flatMap(n=>n.children).filter(s=>typeof s==="string").join(" ")||"";
+ assert.ok(status().includes(labels.checkExit),"Offer a check before the user closes Orca");
+ const check=elements.syncStatus.find("button").find(b=>b.find("span").some(s=>s.children.includes(labels.checkExit)));
+ check.onclick();
+ const req=sent.pop();
+ assert.equal(req.action,"manual");
+ assert.ok(status().includes(labels.syncRunning));
+ respond({...req,requestId:req.requestId-1},state);
+ assert.ok(status().includes(labels.syncRunning));
+ respond(req,state);
+ assert.ok(!status().includes(labels.exitChecked),"A network reply alone cannot clear the exit check");
+ run('send("manual")');
+ respond(sent.pop(),{...state,exitChecked:true});
+ assert.ok(status().includes(labels.exitChecked));
+ assert.ok(!status().includes(labels.syncRunning));
+ const refreshed=changes=>{run('send("status")');respond(sent.pop(),{...state,...changes})};
+ refreshed({});
+ assert.ok(status().includes(labels.exitChecked));
+ refreshed({stamp:"two"});
+ assert.ok(!status().includes(labels.exitChecked));
+ refreshed({online:false});
+ assert.ok(status().includes(labels.restartOffline));
+ refreshed({dirty:true});
+ assert.ok(!status().includes(labels.exitChecked));
+ run('send("manual")');
+ respond(sent.pop(),{error:"timeout"});
+ assert.ok(!status().includes(labels.exitChecked));
+ respond(sent.pop(),{...state,pending:0,rows:[]});
+ assert.equal(status(),"");
+ console.log(language,"sync progress, restart check, stale replies and offline status OK");
+}

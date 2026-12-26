@@ -5,6 +5,7 @@ import time
 import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import current_thread, main_thread
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -53,6 +54,11 @@ class Pages:
         self.exiting = False
         self.dirty = False
         self.replies, self.rights, registry = [], [], []
+        self.notices = []
+        self.ui = SimpleNamespace(
+            NotificationLevel=SimpleNamespace(RegularNotificationLevel="regular"),
+            push_notification=lambda level, text: self.notices.append((current_thread(), level, text)),
+        )
         self.saved = SimpleNamespace(name="PresetSaved")
         fake = SimpleNamespace(
             base=object,
@@ -62,6 +68,7 @@ class Pages:
             request_permissions=lambda **kw: self.rights.append(kw),
             LifecycleEvent=SimpleNamespace(PresetSaved=self.saved, PresetSelected=SimpleNamespace()),
             host=SimpleNamespace(
+                ui=self.ui,
                 plugin=SimpleNamespace(storage=lambda: str(storage)),
                 preset_bundle=self.preset_bundle,
                 plater=lambda: SimpleNamespace(is_presets_dirty=lambda: self.dirty),
@@ -173,6 +180,57 @@ class NativePackage(TestCase):
         self.assertEqual(app.call("hello")["detected"], f"http://127.0.0.1:{self.server.server_port}")
         self.assertFalse(self.server.posts)
 
+    def test_restart_notification_once_on_main_thread_and_only_for_downloads(self):
+        a = self.enroll("A")
+        self.assertEqual(a.notices, [])
+        b = self.open("B")
+        b.call("hello")
+        b.call("prefs", lang="ru", theme="dark")
+        b.call("connect", mode="orca")
+        self.assertEqual(b.notices, [])
+        state = b.call("enable", keys=ALL)
+        self.assertEqual(state["pending"], 4)
+        self.assertEqual(len(b.notices), 1)
+        thread, level, text = b.notices[0]
+        self.assertIs(thread, main_thread())
+        self.assertEqual(level, "regular")
+        self.assertIn("перезапуск", text.lower())
+        self.assertIn("OrcaVault", text)
+        self.assertNotIn("127.0.0.1", text)
+        b.page.on_message({"action": "observe"})
+        b.call("manual")
+        b.call("status")
+        self.assertEqual(len(b.notices), 1)
+        b.close()
+        reopened = self.open("B")
+        self.assertEqual(reopened.call("status")["pending"], 0)
+        self.assertFalse(reopened.notices)
+
+    def test_background_notice_without_visiting_the_tab_and_without_ui_api(self):
+        a = self.enroll("A")
+        self.enroll("B").close()
+        b = self.open("B")
+        b.call("status")
+        path = profile_path(self.home / "A", P, False)
+        write(path, dict(read(path), layer_height="0.19"))
+        self.assertTrue(a.call("manual")["online"])
+        worker = b.page.worker
+        with worker.gate:
+            worker.service.router.active.s["retry"] = 1
+        end = time.monotonic() + 4
+        while not b.notices and time.monotonic() < end:
+            b.page.on_message({"action": "observe"})
+            time.sleep(0.03)
+        self.assertEqual(len(b.notices), 1)
+        self.assertIn("restart", b.notices[0][2].lower())
+        b.close(exiting=False)
+        reopened = self.open("B")
+        del reopened.ui.push_notification
+        self.assertEqual(reopened.call("status")["pending"], 1)
+        self.assertTrue(reopened.call("manual")["online"])
+        reopened.close()
+        self.assertEqual(read(profile_path(self.home / "B", P, False))["layer_height"], "0.19")
+
     def test_roundtrip_exit_reconnect_and_background_save(self):
         a = self.enroll("A")
         b = self.enroll("B")
@@ -233,6 +291,22 @@ class NativePackage(TestCase):
         self.assertEqual({row["key"] for row in state["rows"] if row["pid"]}, {*ALL, D})
         revisions = [key for key in self.server.posts if not key.startswith("device_")]
         self.assertEqual(revisions, [queue[0]["row"]["op"]])
+
+    def test_exit_check_samples_host_again_after_worker_reply(self):
+        self.enroll("A")
+        b = self.enroll("B")
+        self.assertTrue(b.call("manual").get("exitChecked"))
+        b.page.on_message(dict(action="manual", requestId=77))
+        # Правка возникла после снимка для HTTP, до выдачи результата в Pages.
+        b.dirty = True
+        end = time.monotonic() + 3
+        while b.replies[-1].get("requestId") != 77 and time.monotonic() < end:
+            b.page.on_message(dict(action="poll"))
+            time.sleep(0.005)
+        self.assertEqual(b.replies[-1].get("requestId"), 77)
+        self.assertFalse(b.replies[-1].get("exitChecked"))
+        b.close()
+        self.assertFalse(profile_path(self.home / "B", P, False).exists())
 
     def test_network_success_does_not_refresh_stale_host(self):
         self.enroll("A")

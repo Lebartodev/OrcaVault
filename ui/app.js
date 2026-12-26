@@ -43,7 +43,9 @@ const nameOf=k=>k?.split('/').slice(1).join('/')||'—',kindOf=k=>k.split('/')[0
 let lang='en',pref={lang:'auto',theme:'auto'},info={},model={bound:false},section='overview';
 let busy=false,request='',poll,timeout,toastTimer,focusBack;
 let pf,hf,opened,selected,chosen,detail,settings;
+let syncing=false,slowTimer,exitTimer,exitStamp;
 function reset(){
+ exitStamp=null;syncing=false;
  pf={search:'',type:'',state:''};hf={pid:'',device:'',time:''};
  opened=null;selected=new Set();chosen=[];detail={mode:'params',q:'',diff:false};settings=null;
 }
@@ -124,6 +126,45 @@ function toast(text,fail=true){
  const f=$('feedback');f.className=fail?'failure':'';f.replaceChildren(icon(fail?'warning':'check'),txt(text),tool('close','close',()=>f.hidden=true));
  f.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>f.hidden=true,5500)
 }
+// Обновляем только строку состояния, чтобы не потерять фокус и введённые данные.
+function syncStatus(){
+ const bar=$('syncStatus');
+ if(!info.native||!bar)return;
+ bar.replaceChildren();
+ if(!model.bound)return;
+ if(syncing){
+  bar.append(box('notice exchanging',icon('sync'),txt(t('syncRunning'),'flex')));return
+ }
+ if(!model.pending)return;
+ const checked=exitStamp&&exitStamp===model.stamp;
+ const reason=!model.online?'restartOffline':model.dirty?'dirty':checked?'exitChecked':'restartNeeded';
+ const details=btn('profiles','right',()=>filtered('pending'),'flat');
+ const check=!checked&&!model.dirty&&btn('checkExit','sync',()=>send('manual'),'primary');
+ if(check){check.dataset.sync='';check.disabled=busy}
+ bar.append(box('notice'+(checked?' verified':''),icon(checked?'check':'clock'),
+  box('flex',el('strong','',t('pending')+' · '+model.pending),box('',t(reason))),details,check))
+}
+function syncStarted(action,confirmed){
+ if(!info.native||!model.bound)return;
+ if(action==='manual'||confirmed){
+  exitStamp=null;syncing=true;syncStatus()
+ }else if(action==='status'){
+  slowTimer=setTimeout(()=>{syncing=true;syncStatus()},900)
+ }
+}
+function syncFinished(msg){
+ clearTimeout(slowTimer);
+ const visible=syncing;syncing=false;
+ if(!info.native)return;
+ const clean=msg.online&&msg.pending&&!msg.dirty&&!msg.queued&&
+  !Object.keys(msg.errors||{}).length&&!Object.keys(msg.reviews||{}).length;
+ if(!clean||msg.stamp!==exitStamp)exitStamp=null;
+ if(request==='manual'&&msg.exitChecked&&clean){
+  exitStamp=msg.stamp;clearTimeout(exitTimer);
+  exitTimer=setTimeout(()=>{exitStamp=null;syncStatus()},12000)
+ }
+ if(visible||msg.error)syncStatus()
+}
 let deferred,requestId=0,connecting;
 function send(action,fields={}){
  if(busy){
@@ -131,7 +172,7 @@ function send(action,fields={}){
   if(request==='status'&&action!=='status')deferred={action,fields,vault:model.vault,generation:model.generation,stamp:model.stamp};
   return
  }
- busy=true;request=action;
+ busy=true;request=action;syncStarted(action,fields.confirmed);
  const id=info.native&&action!=='hello'?{requestId:++requestId}:{};
  document.querySelectorAll('[data-sync]').forEach(n=>n.disabled=true);
  document.querySelectorAll('[data-connect]').forEach(n=>n.disabled=true);
@@ -141,7 +182,7 @@ function send(action,fields={}){
 }
 function receive({requestId:id,...msg}){
  if(info.native&&(!busy||id!==(request==='hello'?undefined:requestId)))return;
- clearTimeout(timeout);clearInterval(poll);busy=false;
+ clearTimeout(timeout);clearInterval(poll);busy=false;syncFinished(msg);
  const waiting=deferred;deferred=null;
  const target=connecting;connecting=null;
  document.querySelectorAll('[data-sync]').forEach(n=>n.disabled=!model.bound);
@@ -200,11 +241,12 @@ function render(){
  $('build').replaceChildren(tag('sim','neutral'),box('small','v__VERSION__'));
  const state=!model.bound?tag('unbound','neutral','connection'):model.online?tag('online','green','check'):tag('offline','red','warning');
  $('head').replaceChildren(tile('machine'),box('ell',el('strong','',info.active||'—'),box('ell',small(model.bound?'Moonraker · '+model.address:'Moonraker'))),state,syncButton());
+ syncStatus();
  const notes=$('alerts');notes.replaceChildren();
  const notice=(v,...a)=>notes.append(box('notice',icon('warning'),txt(v,'flex'),...a));
  if(model.bound){
   if(!model.online&&model.hasInventory)notice(t('lastInventory'));
-  if(model.dirty)notice(t('dirty'));
+  if(model.dirty&&(!info.native||!model.pending||!model.online))notice(t('dirty'));
   if(!inventoryMissing()&&model.writeLimit){
    const full=Object.values(model.errors).includes('Не хватает места для новой версии');
    if(full||model.bytes>=model.writeLimit*.8)
@@ -217,7 +259,7 @@ function render(){
    notice(t('removeReason')+' · '+(missing.length-matches.length),btn('profiles','right',()=>filtered('missing'),'flat'));
   for(const [pid,r] of Object.entries(model.reviews||{}))
    notice(r.name+' · '+t('review_code'),btn('review_code','compare',()=>reviewCode(pid),'link',blocked()));
-  if(model.pending)notice(t('pending')+' · '+model.pending+'. '+t('restart'),btn('profiles','right',()=>filtered('pending'),'flat'));
+  if(model.pending&&!info.native)notice(t('pending')+' · '+model.pending+'. '+t('restart'),btn('profiles','right',()=>filtered('pending'),'flat'));
   for(const [id,name] of Object.entries(model.offers)){
    const list=model.rows.filter(r=>!r.pid&&nameOf(r.key)===name);
    if(list.length===1&&matches.some(r=>r.renameTarget===list[0].key))continue;
