@@ -64,6 +64,15 @@ class Remote(TestCase):
         self.assertFalse(c.can_compact)
         self.assertEqual(self.server.posts, [])
 
+    def test_missing_revision_does_not_make_an_existing_vault_empty(self):
+        client = RemoteMoon(self.address, writable=True)
+        with self.assertRaises(MissingItem):
+            client.request("GET", uuid4().hex)
+        with self.assertRaisesRegex(ValueError, "уже существует"):
+            client.initialize(confirmed=True)
+        self.assertEqual(client.identify(), self.vault)
+        self.assertFalse(self.server.posts)
+
     def test_no_initialization_on_ambiguous_reply(self):
         for status, body in [
             (302, b""),
@@ -71,6 +80,7 @@ class Remote(TestCase):
             (404, b'{"error":{"code":404,"message":"Access policy not found for namespace orcavault"}}'),
             (404, b'{"error":{"code":404,"message":"Namespace orcavault_other not found"}}'),
             (404, b'{"error":{"code":404,"message":"Key in namespace orcavault not found"}}'),
+            (404, b"""{"error":{"code":404,"message":"Key 'meta' in namespace 'orcavault' not found"}}"""),
             (200, b'{"result":{"namespace":"orcavault","key":null,"value":null,"value":{}}}'),
         ]:
             with self.subTest(status=status), patch("transport.HTTPConnection") as conn:

@@ -24,9 +24,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def missing(self, key):
-        label = f"Namespace '{self.server.namespace}'"
-        if key is not None:
-            label += f" key '{key}'"
+        namespace = self.server.namespace
+        label = f"Namespace {namespace}" if key is None else f"Key '{key}' in namespace '{namespace}'"
         body = json.dumps({"error": {"code": 404, "message": label + " not found"}}).encode()
         self.send_response(404)
         self.send_header("Content-Type", "application/json")
