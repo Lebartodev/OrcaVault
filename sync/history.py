@@ -1,4 +1,5 @@
 """Граф ревизий каждого UUID. Ссылки наследования хранятся отдельно от parents."""
+
 from uuid import uuid4, uuid5, UUID
 
 from presets import SYSTEM, digest, key, require, uid, validate
@@ -12,9 +13,22 @@ DELETED = {"drop", "detach"}
 def revision(vault, pid, device, at, event, kind, payload, parents=(), dep=None, folder=False):
     refs = sorted(p["op"] for p in parents)
     name = payload["name"] if payload else parents[0]["name"]
-    row = dict(schema=2, vault=vault, pid=pid, kind=kind, name=name, event=event,
-               device=device, at=int(at), parents=refs, depth=1 + max((p["depth"] for p in parents), default=0),
-               payload=payload, dep=dep, folder=folder, orca="2.5.4")
+    row = dict(
+        schema=2,
+        vault=vault,
+        pid=pid,
+        kind=kind,
+        name=name,
+        event=event,
+        device=device,
+        at=int(at),
+        parents=refs,
+        depth=1 + max((p["depth"] for p in parents), default=0),
+        payload=payload,
+        dep=dep,
+        folder=folder,
+        orca="2.5.4",
+    )
     if event == "merge" or (device == "merge" and len(refs) == 2):
         # Совпадающие решения двух клиентов дают один и тот же ключ и один и тот же JSON.
         row.update(at=max(p["at"] for p in parents), device="merge")
@@ -27,12 +41,22 @@ def revision(vault, pid, device, at, event, kind, payload, parents=(), dep=None,
 
 
 def check(row, vault, op):
-    require(row["schema"] == 2 and row["vault"] == vault and uid(row["op"]) == op
-            and uid(row["pid"]) and row["checksum"] == digest({k: v for k, v in row.items() if k != "checksum"}),
-            "Неверная ревизия")
-    require(row["event"] in DELETED | {"save", "merge", "resolve", "rename", "restore"}
-            and type(row["folder"]) is bool and type(row["at"]) is int and type(row["depth"]) is int
-            and len(row["parents"]) == len(set(row["parents"])) <= 2, "Схема ревизии")
+    require(
+        row["schema"] == 2
+        and row["vault"] == vault
+        and uid(row["op"]) == op
+        and uid(row["pid"])
+        and row["checksum"] == digest({k: v for k, v in row.items() if k != "checksum"}),
+        "Неверная ревизия",
+    )
+    require(
+        row["event"] in DELETED | {"save", "merge", "resolve", "rename", "restore"}
+        and type(row["folder"]) is bool
+        and type(row["at"]) is int
+        and type(row["depth"]) is int
+        and len(row["parents"]) == len(set(row["parents"])) <= 2,
+        "Схема ревизии",
+    )
     for p in row["parents"]:
         uid(p)
     k = key(row["kind"], row["name"])
@@ -41,8 +65,10 @@ def check(row, vault, op):
     else:
         require(validate(row["kind"], row["payload"]) == k, "Несовпадение имени")
         if row["dep"]:
-            require(row["payload"].get("inherits") and row["payload"]["inherits"] != SYSTEM[row["kind"]],
-                    "Лишняя зависимость")
+            require(
+                row["payload"].get("inherits") and row["payload"]["inherits"] != SYSTEM[row["kind"]],
+                "Лишняя зависимость",
+            )
             uid(row["dep"])
 
 
@@ -65,8 +91,12 @@ class History:
             try:
                 if op.startswith("cut_"):
                     ref = uid(op[4:])
-                    require(row["vault"] == vault and type(row["depth"]) is int
-                            and all(uid(p) for p in row["parents"]), "Неверная граница истории")
+                    require(
+                        row["vault"] == vault
+                        and type(row["depth"]) is int
+                        and all(uid(p) for p in row["parents"]),
+                        "Неверная граница истории",
+                    )
                     self.cut[ref] = row
                 else:
                     check(row, vault, op)
@@ -79,8 +109,10 @@ class History:
             if pid in self.gone:
                 continue
             parents = row["parents"]
-            if any(p not in combined or combined[p]["pid"] != pid or
-                   combined[p]["depth"] >= row["depth"] for p in parents):
+            if any(
+                p not in combined or combined[p]["pid"] != pid or combined[p]["depth"] >= row["depth"]
+                for p in parents
+            ):
                 self.errors[pid] = "Нарушена цепочка предков"
             self.graph.setdefault(pid, {})[op] = parents
         for pid, graph in self.graph.items():
@@ -108,8 +140,11 @@ class History:
             return self.rows[refs[0]]
 
     def versions(self, pid):
-        return sorted((r for r in self.rows.values() if r["pid"] == pid),
-                      key=lambda r: (r["depth"], r["at"], r["op"]), reverse=True)
+        return sorted(
+            (r for r in self.rows.values() if r["pid"] == pid),
+            key=lambda r: (r["depth"], r["at"], r["op"]),
+            reverse=True,
+        )
 
     def effective(self, row):
         if not row["payload"]:
@@ -117,8 +152,10 @@ class History:
         payload = dict(row["payload"])
         if row["dep"]:
             parent = self.latest(row["dep"])
-            require(parent and parent["payload"] and parent["kind"] == row["kind"]
-                    and parent["folder"], "Проверьте родителя и папку base")
+            require(
+                parent and parent["payload"] and parent["kind"] == row["kind"] and parent["folder"],
+                "Проверьте родителя и папку base",
+            )
             payload["inherits"] = parent["name"]
         return payload
 
@@ -128,12 +165,14 @@ class History:
         a, b = [self.rows[ref] for ref in refs[:2]]
         common = common_base(self.graph[pid], a["op"], b["op"])
         base = self.rows.get(common)
+
         def data(row):
             if row is None:
                 return None
             if row["event"] in DELETED:
                 return {"deleted": row["event"]}
             return dict(row["payload"], _parent=row["dep"])
+
         old, left, right = map(data, (base, a, b))
         if left != right and any(v and "deleted" in v for v in (old, left, right)):
             old = None
@@ -143,11 +182,21 @@ class History:
                 conflicts["*"]["base"] = dict(present=True, value=data(base))
             return None, dict(refs=refs, fields=conflicts, base=common)
         if "deleted" in payload:
-            return revision(self.vault, pid, "merge", max(a["at"], b["at"]), payload["deleted"],
-                            a["kind"], None, [a, b], folder=a["folder"]), None
+            return revision(
+                self.vault,
+                pid,
+                "merge",
+                max(a["at"], b["at"]),
+                payload["deleted"],
+                a["kind"],
+                None,
+                [a, b],
+                folder=a["folder"],
+            ), None
         dep = payload.pop("_parent")
-        return revision(self.vault, pid, "merge", 0, "merge", a["kind"], payload,
-                        [a, b], dep, a["folder"]), None
+        return revision(
+            self.vault, pid, "merge", 0, "merge", a["kind"], payload, [a, b], dep, a["folder"]
+        ), None
 
 
 def cleanup(moon, now, hit, current=lambda: True):
@@ -172,7 +221,7 @@ def cleanup(moon, now, hit, current=lambda: True):
                     h.gone[pid] = latest["event"]
                 continue
             if h.limit:
-                for row in h.versions(pid)[h.limit:]:
+                for row in h.versions(pid)[h.limit :]:
                     if not current():
                         return count
                     op = row["op"]

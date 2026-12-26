@@ -1,4 +1,5 @@
 """Переносимые проверки из корня проекта. Большие нагрузки и графический интерфейс запускаются отдельно."""
+
 from pathlib import Path
 import subprocess
 import sys
@@ -25,8 +26,11 @@ def main():
 
     # Для установки и обновления нужен Windows-модуль msvcrt.
     windows_only = {"test_install", "test_upgrade"}
-    modules = ["tests." + path.stem for path in sorted((ROOT / "tests").glob("test_*.py"))
-               if sys.platform == "win32" or path.stem not in windows_only]
+    modules = [
+        "tests." + path.stem
+        for path in sorted((ROOT / "tests").glob("test_*.py"))
+        if sys.platform == "win32" or path.stem not in windows_only
+    ]
     if not modules:
         raise SystemExit("Не найдены тесты OrcaVault")
     run(sys.executable, "-B", "-X", "utf8", "-m", "unittest", "-f", *modules)

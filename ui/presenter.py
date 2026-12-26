@@ -1,4 +1,5 @@
 """Дополнение к снимку активного клиента. Сеть и диск остаются в исполнителе."""
+
 import json
 import time
 
@@ -13,6 +14,7 @@ from transport import Offline, RemoteMoon
 
 class Presence:
     """Метаданные устройств хранятся отдельно от графа ревизий."""
+
     def setup(self, name, device):
         self.name = name
         self.device = device
@@ -28,8 +30,13 @@ class Presence:
             self.sent_at = now
         self.size = len(json.dumps(db, ensure_ascii=False, separators=(",", ":")).encode())
         self.devices = {uid(k[7:]): db.pop(k) for k in list(db) if k.startswith("device_")}
-        require(all(isinstance(v, dict) and isinstance(v.get("name"), str) and
-                    type(v.get("at")) is int for v in self.devices.values()), "Неверный ответ БД")
+        require(
+            all(
+                isinstance(v, dict) and isinstance(v.get("name"), str) and type(v.get("at")) is int
+                for v in self.devices.values()
+            ),
+            "Неверный ответ БД",
+        )
         return db
 
 
@@ -51,10 +58,25 @@ def view(c, generation, host):
         queued = any(job["row"]["pid"] == pid for job in c.queue)
         error = c.errors.get(k) or issues.get(k)
         left, right = row["local"], row["remote"]
-        status = ("conflict" if pid in c.conflicts else "missing" if row["missing"] else
-                  "queued" if queued else "error" if error else "pending" if pid in c.pending else
-                  "same" if same(left, right) else "different" if left and right else
-                  "local" if left else "remote")
+        status = (
+            "conflict"
+            if pid in c.conflicts
+            else "missing"
+            if row["missing"]
+            else "queued"
+            if queued
+            else "error"
+            if error
+            else "pending"
+            if pid in c.pending
+            else "same"
+            if same(left, right)
+            else "different"
+            if left and right
+            else "local"
+            if left
+            else "remote"
+        )
         payload = left or right or {}
         base, seen = {}, set()
         name = payload.get("inherits")
@@ -69,16 +91,22 @@ def view(c, generation, host):
             base = {**ancestor, **base}
             name = ancestor.get("inherits")
         # Панель сравнивает только видимые поля и параметры, запрошенные у Host.
-        base = {k:v for k,v in base.items() if k in payload or k in FIELDS[kind]}
+        base = {k: v for k, v in base.items() if k in payload or k in FIELDS[kind]}
         row["code"] = dict(local=list(commands(left)), remote=list(commands(right)))
         stamp = head["at"] if head else None
         if k in local:
             path = profile_path(c.root, k, local[k]["base_dir"])
             stamp = max(stamp or 0, int(path.stat().st_mtime))
         row.update(state=status, error=error, parent=base, version=head and head["depth"], at=stamp)
-    state.update(devices=c.moon.devices, device=c.device, bytes=c.moon.size, address=c.moon.address,
-                 reviews=c.reviews, compact=getattr(c.moon, "can_compact", True),
-                 next=c.s["retry"] or (c.s["last_ok"] + 60 if c.s["last_ok"] else None))
+    state.update(
+        devices=c.moon.devices,
+        device=c.device,
+        bytes=c.moon.size,
+        address=c.moon.address,
+        reviews=c.reviews,
+        compact=getattr(c.moon, "can_compact", True),
+        next=c.s["retry"] or (c.s["last_ok"] + 60 if c.s["last_ok"] else None),
+    )
     return state
 
 
@@ -88,17 +116,35 @@ def transfer(c, req):
     link, head = c.links[pid], c.h.latest(pid)
     k = link["key"]
     disk, bad = scan(c.root)
-    require(head and head["payload"] and head["op"] == req["op"] and label(head) == k and
-            k not in bad and k in disk and k not in c.errors and
-            not any(j["row"]["pid"] == pid for j in c.queue) and
-            c.pending.get(pid, {}).get("phase", "staged") == "staged", "Повторите сверку")
+    require(
+        head
+        and head["payload"]
+        and head["op"] == req["op"]
+        and label(head) == k
+        and k not in bad
+        and k in disk
+        and k not in c.errors
+        and not any(j["row"]["pid"] == pid for j in c.queue)
+        and c.pending.get(pid, {}).get("phase", "staged") == "staged",
+        "Повторите сверку",
+    )
     local = disk[k]["payload"]
     remote = c.h.effective(head)
     require(not head["dep"] or head["dep"] in c.links, "Нужен проверенный родитель")
     if req["action"] == "upload" and not same(local, remote):
         require(local.get("inherits") == remote.get("inherits"), "Нужен проверенный родитель")
-        rev = revision(c.vault, pid, c.device, c.clock(), "save", head["kind"], local,
-                       [head], head["dep"], head["folder"])
+        rev = revision(
+            c.vault,
+            pid,
+            c.device,
+            c.clock(),
+            "save",
+            head["kind"],
+            local,
+            [head],
+            head["dep"],
+            head["folder"],
+        )
         c.queue_row(rev, local)
     else:
         # Не публиковать выбранную для замены локальную копию в capture().
@@ -111,8 +157,10 @@ def transfer(c, req):
 def preferences(root, req):
     path = root / "appearance.json"
     if req["action"] == "prefs":
-        require(req["lang"] in ("auto", "ru", "en") and req["theme"] in ("auto", "light", "dark"),
-                "Проверьте язык и тему")
+        require(
+            req["lang"] in ("auto", "ru", "en") and req["theme"] in ("auto", "light", "dark"),
+            "Проверьте язык и тему",
+        )
         write(path, dict(lang=req["lang"], theme=req["theme"]))
     return read(path) if path.exists() else dict(lang="auto", theme="auto")
 
@@ -123,12 +171,18 @@ def execute(router, req, host):
         router.select(None, host["active"])
         if action == "connect":
             raise ValueError("Адрес не привязан или не совпадает с принтером")
-    info = dict(prefs=preferences(router.root, req), language=host["language"],
-                active=host["active"], slot=host["slot"])
+    info = dict(
+        prefs=preferences(router.root, req),
+        language=host["language"],
+        active=host["active"],
+        slot=host["slot"],
+    )
     if action == "connect":
         slot = req["slot"]
-        require(slot in router.moons and (host["slot"] is None or slot == host["slot"]),
-                "Адрес не совпадает с активным принтером")
+        require(
+            slot in router.moons and (host["slot"] is None or slot == host["slot"]),
+            "Адрес не совпадает с активным принтером",
+        )
         if not isinstance(router.moons[slot], RemoteMoon):
             require(set(SYSTEM).issubset(host["systems"]), "Не подтверждены системные базы стенда")
         router.select(slot, host["active"])
@@ -146,11 +200,19 @@ def execute(router, req, host):
         elif action not in ("status", "prefs"):
             require(c.current() and req["generation"] == router.generation, "Сменился принтер")
             if action != "dismiss":
-                require(c.online and req.get("confirmed") and not c.dirty, "Проверьте связь, правки и подтверждение")
+                require(
+                    c.online and req.get("confirmed") and not c.dirty,
+                    "Проверьте связь, правки и подтверждение",
+                )
                 c.h = c.inventory()
-                require(req["stamp"] == engine_view(c, router.generation)["stamp"], "Данные изменились. Обновите список")
+                require(
+                    req["stamp"] == engine_view(c, router.generation)["stamp"],
+                    "Данные изменились. Обновите список",
+                )
             if action == "enable":
-                c.enroll(req["keys"], req.get("choices"), verify=check_plan(c, router.generation, req["stamp"]))
+                c.enroll(
+                    req["keys"], req.get("choices"), verify=check_plan(c, router.generation, req["stamp"])
+                )
             elif action == "review_code":
                 c.approve_code(req["pid"], req["token"], True)
             elif action in ("upload", "download"):
@@ -158,10 +220,27 @@ def execute(router, req, host):
             elif action == "remove_remote":
                 pid = req["pid"]
                 head = c.h.latest(pid)
-                require(pid not in c.links and head and head["payload"] and head["op"] == req["op"]
-                        and not c.dependents(pid, c.h), "Отключение нужного родителя запрещено")
-                c.queue_row(revision(c.vault, pid, c.device, c.clock(), "detach", head["kind"],
-                                     None, [head], folder=head["folder"]))
+                require(
+                    pid not in c.links
+                    and head
+                    and head["payload"]
+                    and head["op"] == req["op"]
+                    and not c.dependents(pid, c.h),
+                    "Отключение нужного родителя запрещено",
+                )
+                c.queue_row(
+                    revision(
+                        c.vault,
+                        pid,
+                        c.device,
+                        c.clock(),
+                        "detach",
+                        head["kind"],
+                        None,
+                        [head],
+                        folder=head["folder"],
+                    )
+                )
                 c.commit()
             elif action in ("drop", "detach", "keep"):
                 c.decide_remove(req["pids"], action, True, req["expected"])
@@ -172,8 +251,11 @@ def execute(router, req, host):
             elif action == "restore":
                 source = c.h.rows[req["op"]]
                 k = label(source)
-                require(c.h.names.get(k.casefold(), req["pid"]) == req["pid"] and
-                        c.by_key().get(k, req["pid"]) == req["pid"], "Это имя занято")
+                require(
+                    c.h.names.get(k.casefold(), req["pid"]) == req["pid"]
+                    and c.by_key().get(k, req["pid"]) == req["pid"],
+                    "Это имя занято",
+                )
                 c.h.effective(source)
                 c.restore(req["pid"], req["op"], req["expected"], True)
             elif action == "limit":
@@ -205,7 +287,9 @@ def service(router, run):
             try:
                 reply = execute(router, envelope["request"], envelope["host"])
             except (ValueError, KeyError, TypeError, OSError, Offline) as exc:
-                reply = dict(error=str(exc) if type(exc) is ValueError else "Проверьте связь и данные стенда")
+                reply = dict(
+                    error=str(exc) if type(exc) is ValueError else "Проверьте связь и данные стенда"
+                )
             try:
                 write(marker.with_suffix(".out"), reply)
             except (ValueError, RecursionError):

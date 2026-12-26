@@ -1,4 +1,5 @@
 """Поколение подключения, события Host и таймер. Только выбранное хранилище."""
+
 import time
 from client import Client
 from files import read, write
@@ -28,8 +29,12 @@ class Scheduler:
             return
         require(slot in self.moons, "Нет подтверждённого адреса")
         generation = self.generation
-        client = Client(self.root, self.moons[slot], self.clock,
-                        current=lambda: self.generation == generation and not self.changed())
+        client = Client(
+            self.root,
+            self.moons[slot],
+            self.clock,
+            current=lambda: self.generation == generation and not self.changed(),
+        )
         self.active = client
         if printer and printer != "(system)":
             self.known[printer] = slot
@@ -59,7 +64,9 @@ class Scheduler:
             self.select(None, host["active"])
         c = self.active
         if c:
-            changed = c.dirty != host["dirty"] or c.loaded != host["loaded"] or c.s["systems"] != host["systems"]
+            changed = (
+                c.dirty != host["dirty"] or c.loaded != host["loaded"] or c.s["systems"] != host["systems"]
+            )
             c.host(host["systems"], host["dirty"], host["loaded"])
             if changed:
                 c.cycle("host")

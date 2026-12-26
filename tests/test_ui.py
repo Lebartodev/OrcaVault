@@ -1,4 +1,5 @@
 """Снимок страницы, настоящие локальные HTTP и SQLite. Синтетический Host."""
+
 import sys
 import tempfile
 import unittest
@@ -19,9 +20,15 @@ from scheduler import Scheduler
 
 
 def host(root, printer="OV Machine", slot="one"):
-    return dict(active=printer, slot=slot, dirty=False, systems=list(SYSTEM),
-                loaded={k: rec["base_dir"] for k, rec in scan(root)[0].items()},
-                language="en_US", bases={"process": {"layer_height": "0.2", "wall_loops": "3"}})
+    return dict(
+        active=printer,
+        slot=slot,
+        dirty=False,
+        systems=list(SYSTEM),
+        loaded={k: rec["base_dir"] for k, rec in scan(root)[0].items()},
+        language="en_US",
+        bases={"process": {"layer_height": "0.2", "wall_loops": "3"}},
+    )
 
 
 class PageTests(unittest.TestCase):
@@ -42,8 +49,12 @@ class PageTests(unittest.TestCase):
         self.call("connect", slot="one")
 
     def call(self, action, **args):
-        env = dict(action=action, stamp=self.response.get("stamp"), generation=self.response.get("generation"),
-                   confirmed=True)
+        env = dict(
+            action=action,
+            stamp=self.response.get("stamp"),
+            generation=self.response.get("generation"),
+            confirmed=True,
+        )
         self.response = execute(self.router, dict(env, **args), self.info)
         return self.response
 
@@ -68,9 +79,11 @@ class PageTests(unittest.TestCase):
         old = self.router.active
         path = profile_path(self.root, "filament/OV ABS", False)
         write(path, dict(read(path), nozzle_temperature=["255"]))
+
         def switch(step):
             if step == "post_returned":
                 self.router.select("two", "OV Alt")
+
         old.hit = switch
         self.assertFalse(old.cycle())
         self.assertTrue(old.queue)
@@ -123,19 +136,30 @@ class PageTests(unittest.TestCase):
         c = self.router.active
         k = "process/OV Spare"
         payload = read(profile_path(c.root, k, False))
-        first = revision(c.vault, uuid4().hex, "other", c.clock(), "save", "process",
-                         dict(payload, layer_height="0.20"))
+        first = revision(
+            c.vault, uuid4().hex, "other", c.clock(), "save", "process", dict(payload, layer_height="0.20")
+        )
         c.moon.put(first["op"], first)
         self.call("manual")
         original = c.enroll
+
         def race(*args, **kwargs):
-            added = revision(c.vault, first["pid"], "other", c.clock(), "save", "process",
-                             dict(payload, layer_height="0.35"), [first])
+            added = revision(
+                c.vault,
+                first["pid"],
+                "other",
+                c.clock(),
+                "save",
+                "process",
+                dict(payload, layer_height="0.35"),
+                [first],
+            )
             c.moon.put(added["op"], added)
             return original(*args, **kwargs)
+
         with patch.object(c, "enroll", side_effect=race):
             with self.assertRaises(ValueError):
-                self.call("enable", keys=[k], choices={k:"local"})
+                self.call("enable", keys=[k], choices={k: "local"})
         self.assertNotIn(k, c.by_key())
         self.assertEqual(c.inventory().latest(first["pid"])["payload"]["layer_height"], "0.35")
 
@@ -144,10 +168,12 @@ class PageTests(unittest.TestCase):
         write(parent, dict(read(parent), notes="x" * 450000))
         for i in range(40):
             name = f"Profile {i}"
-            write(profile_path(self.root, "process/" + name, False),
-                  fixture("process", name, inherits="OV Parent", layer_height="0.15"))
+            write(
+                profile_path(self.root, "process/" + name, False),
+                fixture("process", name, inherits="OV Parent", layer_height="0.15"),
+            )
         prefix = self.root / "mail/bulk-001"
-        write(prefix.with_suffix(".in"), dict(request={"action":"manual"}, host=host(self.root)))
+        write(prefix.with_suffix(".in"), dict(request={"action": "manual"}, host=host(self.root)))
         prefix.with_suffix(".ready").touch()
         service(self.router, "bulk")
         result = read(prefix.with_suffix(".out"))
@@ -162,8 +188,16 @@ class PageTests(unittest.TestCase):
         pid = row["pid"]
         c = self.router.active
         head = c.h.latest(pid)
-        changed = revision(c.vault, pid, "other", c.clock(), "save", "filament",
-                           dict(head["payload"], nozzle_temperature=["255"]), [head])
+        changed = revision(
+            c.vault,
+            pid,
+            "other",
+            c.clock(),
+            "save",
+            "filament",
+            dict(head["payload"], nozzle_temperature=["255"]),
+            [head],
+        )
         c.moon.put(changed["op"], changed)
         self.assertEqual(self.call("manual")["pending"], 1)
         with self.assertRaises(ValueError):
@@ -186,8 +220,12 @@ class PageTests(unittest.TestCase):
         code = (self.root / "orca_plugins/orcavault/orcavault.py").read_text(encoding="utf-8")
         printer = SimpleNamespace(name="OV Machine")
         bundle = SimpleNamespace(current_printer_preset=lambda: printer)
-        fake = SimpleNamespace(pages=SimpleNamespace(PagesPluginCapabilityBase=object), base=object,
-                               plugin=lambda cls: cls, host=SimpleNamespace(preset_bundle=lambda: bundle))
+        fake = SimpleNamespace(
+            pages=SimpleNamespace(PagesPluginCapabilityBase=object),
+            base=object,
+            plugin=lambda cls: cls,
+            host=SimpleNamespace(preset_bundle=lambda: bundle),
+        )
         scope = {}
         with patch.dict(sys.modules, orca=fake):
             exec(compile(code, "orcavault.py", "exec"), scope)
@@ -219,6 +257,7 @@ class PageTests(unittest.TestCase):
         self.assertFalse(self.response["trash"])
         self.assertFalse(c.links)
         self.assertEqual(len(c.h.versions(pid)), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

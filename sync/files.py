@@ -1,4 +1,5 @@
 """Файлы одного изолированного клиента и его тестового хранилища."""
+
 import json
 import os
 from uuid import uuid4
@@ -7,8 +8,10 @@ from presets import SYSTEM, digest, key, public, require
 
 
 def checked(path):
-    require(path.is_absolute() and path.resolve() == path and not path.is_symlink()
-            and not path.is_junction(), "Перенаправленный путь")
+    require(
+        path.is_absolute() and path.resolve() == path and not path.is_symlink() and not path.is_junction(),
+        "Перенаправленный путь",
+    )
     return path
 
 
@@ -50,7 +53,9 @@ def write(path, value, *, create=False, hit=lambda _: None, expected=None):
 def profile_dir(root):
     if root.name == ".orcavault":
         account = read(root / "installation.json")["account"]
-        require(account == "default" or (account.isascii() and account.isdecimal()), "Проверьте папку профилей")
+        require(
+            account == "default" or (account.isascii() and account.isdecimal()), "Проверьте папку профилей"
+        )
         return checked(root.parent / "user" / account)
     return checked(root / "user/default")
 
@@ -92,4 +97,3 @@ def scan(root, loaded=None):
         for k in loaded.keys() - records.keys():
             issues.setdefault(k, "В Orca есть профиль без проверенного файла")
     return records, issues
-

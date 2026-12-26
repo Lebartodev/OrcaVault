@@ -1,4 +1,5 @@
 """Тестовая БД на loopback. Реализует замену значения ключа без CAS."""
+
 import json
 import re
 import sqlite3
@@ -58,12 +59,20 @@ class Handler(BaseHTTPRequestHandler):
             if key is not None and not re.fullmatch("[a-z0-9_]{1,80}", key):
                 return self.send_error(400)
             with closing(sqlite3.connect(server.path)) as db, db:
-                if key == "meta" and self.command != "GET" and not (
-                        self.command == "POST" and server.namespace == "orcavault"
-                        and db.execute("SELECT id FROM items LIMIT 1").fetchone() is None):
+                if (
+                    key == "meta"
+                    and self.command != "GET"
+                    and not (
+                        self.command == "POST"
+                        and server.namespace == "orcavault"
+                        and db.execute("SELECT id FROM items LIMIT 1").fetchone() is None
+                    )
+                ):
                     return self.send_error(403)
                 if self.command == "POST":
-                    db.execute("INSERT OR REPLACE INTO items VALUES(?,?)", (key, json.dumps(params["value"])))
+                    db.execute(
+                        "INSERT OR REPLACE INTO items VALUES(?,?)", (key, json.dumps(params["value"]))
+                    )
                     server.posts.append(key)
                 if key is None:
                     value = {k: json.loads(v) for k, v in db.execute("SELECT id,body FROM items")}

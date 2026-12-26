@@ -1,4 +1,5 @@
 """Тест сгенерированного Pages-плагина. Имитация только объекта orca.host."""
+
 import sys
 import unittest
 from types import SimpleNamespace
@@ -27,27 +28,46 @@ class Adapter(Stand):
         install(root)
         write(root / "session.json", dict(id="test", addresses={"one": self.moon.address}))
         source = (root / "orca_plugins/orcavault/orcavault.py").read_text(encoding="utf-8")
-        fake = SimpleNamespace(pages=SimpleNamespace(PagesPluginCapabilityBase=object), base=object,
-                               plugin=lambda cls: cls, LifecycleEvent=SimpleNamespace(PresetSaved=1, PresetSelected=2),
-                               host=SimpleNamespace(preset_bundle=lambda: SimpleNamespace(
-                                   current_printer_preset=lambda: SimpleNamespace(name="OV Machine"))))
+        fake = SimpleNamespace(
+            pages=SimpleNamespace(PagesPluginCapabilityBase=object),
+            base=object,
+            plugin=lambda cls: cls,
+            LifecycleEvent=SimpleNamespace(PresetSaved=1, PresetSelected=2),
+            host=SimpleNamespace(
+                preset_bundle=lambda: SimpleNamespace(
+                    current_printer_preset=lambda: SimpleNamespace(name="OV Machine")
+                )
+            ),
+        )
         scope = {}
         with patch.dict(sys.modules, orca=fake):
             exec(compile(source, "orcavault.py", "exec"), scope)
-        scope["snapshot"] = lambda addresses: dict(active="OV Machine", slot="one", dirty=False,
-                                                   loaded=loaded(root), systems=list(SYSTEM), language="ru")
+        scope["snapshot"] = lambda addresses: dict(
+            active="OV Machine",
+            slot="one",
+            dirty=False,
+            loaded=loaded(root),
+            systems=list(SYSTEM),
+            language="ru",
+        )
         self.page = scope["Vault"]()
         self.page.on_load()
         self.messages = []
         self.page.post_message = self.messages.append
-        self.router = Scheduler(root, {"one": self.moon}, clock=lambda: self.now,
-                                changed=lambda: any((root / "mail").glob("test-*.switch")))
+        self.router = Scheduler(
+            root,
+            {"one": self.moon},
+            clock=lambda: self.now,
+            changed=lambda: any((root / "mail").glob("test-*.switch")),
+        )
         self.call("hello")
         self.call("connect", mode="orca")
 
     def call(self, action, **opts):
         prev = self.messages[-1] if self.messages else {}
-        req = dict(action=action, stamp=prev.get("stamp"), generation=prev.get("generation"), confirmed=True)
+        req = dict(
+            action=action, stamp=prev.get("stamp"), generation=prev.get("generation"), confirmed=True
+        )
         req.update(opts)
         self.page.on_message(req)
         service(self.router, "test")
@@ -81,8 +101,10 @@ class Adapter(Stand):
         edit(self.a, P, layer_height="0.19")
         self.assertIn("error", self.call("enable", keys=[P], stamp=reply["stamp"]))
         self.assertEqual(self.server.posts, posts)
-        self.assertIn("error", self.call("connect", mode="manual", address="http://user:example@bad.invalid"))
-        self.assertTrue(all(b"bad.invalid" not in p.read_bytes() for p in (self.a.root/"mail").glob("*")))
+        self.assertIn(
+            "error", self.call("connect", mode="manual", address="http://user:example@bad.invalid")
+        )
+        self.assertTrue(all(b"bad.invalid" not in p.read_bytes() for p in (self.a.root / "mail").glob("*")))
 
     def test_T06_confirm_current_conflict_through_plugin(self):
         self.call("enable", keys=[F])
@@ -98,8 +120,9 @@ class Adapter(Stand):
         refs = dispute["refs"]
         self.assertIn("error", self.call("resolve", pid=pid, refs=refs, choices={}))
         self.call("status")
-        side = next(k for k in ("left", "right")
-                    if dispute["fields"]["pressure_advance"][k]["value"] == ["0.045"])
+        side = next(
+            k for k in ("left", "right") if dispute["fields"]["pressure_advance"][k]["value"] == ["0.045"]
+        )
         reply = self.call("resolve", pid=pid, refs=refs, choices={"pressure_advance": side})
         self.assertFalse(reply["conflicts"])
         self.assertEqual(reply["pending"], 1)
@@ -111,7 +134,9 @@ class Adapter(Stand):
         self.page.on_message({"action": "status"})
         service(self.router, "test")
         host = self.page.on_message.__globals__["orca"].host
-        host.preset_bundle = lambda: SimpleNamespace(current_printer_preset=lambda: SimpleNamespace(name="OV Alt"))
+        host.preset_bundle = lambda: SimpleNamespace(
+            current_printer_preset=lambda: SimpleNamespace(name="OV Alt")
+        )
         self.page.on_message({"action": "poll"})
         self.assertEqual(self.messages[-1], dict(bound=False, active="OV Alt", slot=None))
         event = type("Event", (int,), {"name": "PresetSelected"})(2)

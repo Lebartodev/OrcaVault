@@ -1,4 +1,5 @@
 """Приёмка на настоящем loopback HTTP. В роли Host выступает снимок каталогов стенда."""
+
 import json
 import multiprocessing
 import tempfile
@@ -84,8 +85,12 @@ class Stand(unittest.TestCase):
     def concurrent(self, merge_pid=None):
         ctx = multiprocessing.get_context("spawn")
         barrier = ctx.Barrier(2)
-        workers = [ctx.Process(target=parallel, args=(c.root, self.vault, self.moon.port, barrier, self.now, merge_pid))
-                   for c in (self.a, self.b)]
+        workers = [
+            ctx.Process(
+                target=parallel, args=(c.root, self.vault, self.moon.port, barrier, self.now, merge_pid)
+            )
+            for c in (self.a, self.b)
+        ]
         for p in workers:
             p.start()
         for p in workers:
@@ -168,6 +173,7 @@ class Acceptance(Stand):
 
     def test_T04_first_pull_after_parent_rename(self):
         from bridge import view
+
         self.a.enroll([P])
         self.sync(self.a)
         pid = self.a.by_key()[D]
@@ -239,8 +245,10 @@ class Acceptance(Stand):
         for c in (a, self.b):
             c = self.restart(c)
             data = scan(c.root)[0][F]["payload"]
-            self.assertEqual((data["nozzle_temperature"], data["filament_flow_ratio"], data["pressure_advance"]),
-                             (["255"], ["0.96"], ["0.045"]))
+            self.assertEqual(
+                (data["nozzle_temperature"], data["filament_flow_ratio"], data["pressure_advance"]),
+                (["255"], ["0.96"], ["0.045"]),
+            )
         self.assertEqual(len(self.history().versions(pid)), 4)
         self.assertEqual(self.history().latest(pid)["parents"], refs)
 
@@ -250,8 +258,16 @@ class Acceptance(Stand):
         self.a.set_limit(0, True)
         prev = self.history().latest(pid)
         for i in range(101):
-            prev = revision(self.vault, pid, self.a.device, self.now + i, "save", "filament",
-                            dict(prev["payload"], nozzle_temperature=[str(240 + i % 20)]), [prev])
+            prev = revision(
+                self.vault,
+                pid,
+                self.a.device,
+                self.now + i,
+                "save",
+                "filament",
+                dict(prev["payload"], nozzle_temperature=[str(240 + i % 20)]),
+                [prev],
+            )
             self.moon.put(prev["op"], prev)
         for limit in (0, 100, 50, 25, 10):
             self.a.set_limit(limit, True)
@@ -441,9 +457,11 @@ class Acceptance(Stand):
         self.sync(a)
         a.decide_remove([pid], "drop", True)
         self.sync(a)
+
         def stop(step):
             if step == "written_commit":
                 raise RuntimeError("interruption")
+
         b.hit = stop
         with self.assertRaises(RuntimeError):
             b.cycle(closed=True)
@@ -460,9 +478,11 @@ class Acceptance(Stand):
         pid = a.by_key()[D]
         a.rename(pid, "Renamed", a.h.latest(pid)["op"], True)
         self.sync(a)
+
         def stop(step):
             if step == "written_commit":
                 raise RuntimeError("interruption")
+
         b.hit = stop
         with self.assertRaises(RuntimeError):
             b.cycle(closed=True)
@@ -480,9 +500,11 @@ class Acceptance(Stand):
         self.sync(a)
         a.decide_remove([pid], "drop", True)
         self.sync(a)
+
         def stop(step):
             if step == "written_commit":
                 raise RuntimeError("interruption")
+
         b.hit = stop
         with self.assertRaises(RuntimeError):
             b.cycle(closed=True)
@@ -514,6 +536,7 @@ class Acceptance(Stand):
 class Routing(Stand):
     def test_T09_switch_before_reply_and_resume(self):
         from scheduler import Scheduler
+
         other = uuid4().hex
         initialize(self.home, other)
         second, mock = self.enterContext(stand(self.home, other))
@@ -545,6 +568,7 @@ class Routing(Stand):
 
     def test_T02_hidden_save_and_reconnect(self):
         from scheduler import Scheduler
+
         self.seed([F])
         router = Scheduler(self.b.root, {"one": self.moon}, clock=lambda: self.now)
         router.select("one", "OV Link")

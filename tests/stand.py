@@ -1,4 +1,5 @@
 """Изолированное окружение страницы 0.5.1. Движок берётся из соседнего sync."""
+
 import argparse
 import os
 import shutil
@@ -54,8 +55,11 @@ def ensure_closed():
         }
     }
     """
-    subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
-                   env=dict(os.environ, OV_WORK=str(WORK)), check=True)
+    subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+        env=dict(os.environ, OV_WORK=str(WORK)),
+        check=True,
+    )
 
 
 def main():
@@ -67,6 +71,7 @@ def main():
         init()
         if args.action == "demo":
             from .sample import seed
+
             info = read(WORK / "endpoints.json")["one"]
             with connection(WORK, info["vault"], info["port"], "A") as moon:
                 seed(WORK, moon)
@@ -76,6 +81,7 @@ def main():
     require(read(root / ".ov-stage-c")["client"] == root.name, "Проверьте маркер")
     with checked(WORK / ".lock").open("a+b") as lock:
         import msvcrt
+
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         ensure_closed()
         if args.action == "run":
@@ -103,9 +109,16 @@ def init():
         root = WORK / client
         prepare(root, **endpoints["one"])
         write(root / ".ov-stage-c", read(root / ".ov-stage-b"))
-        write(profile_path(root, "machine/OV Alt", False),
-              fixture("machine", "OV Alt", print_host="127.0.0.1:" + str(endpoints["two"]["port"]),
-                      host_type="klipper", z_offset="0.02"))
+        write(
+            profile_path(root, "machine/OV Alt", False),
+            fixture(
+                "machine",
+                "OV Alt",
+                print_host="127.0.0.1:" + str(endpoints["two"]["port"]),
+                host_type="klipper",
+                z_offset="0.02",
+            ),
+        )
         install(root)
 
 

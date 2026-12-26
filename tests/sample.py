@@ -1,4 +1,5 @@
 """Синтетические данные для витрины. Вызывать только в новом пустом стенде."""
+
 import time
 from client import Client
 from files import read, write, profile_path, scan
@@ -11,10 +12,14 @@ def seed(work, moon):
     root, other = work / "A", work / "B"
     require(not (root / "route.json").exists() and set(moon.inventory()) == {"meta"}, "Нужен новый стенд")
     name = "OV Высокая детализация для тонкостенных деталей"
-    write(profile_path(root, "process/" + name, False),
-          fixture("process", name, layer_height="0.12", wall_loops="4"))
-    write(profile_path(root, "filament/OV PETG", False),
-          fixture("filament", "OV PETG", nozzle_temperature=["240"], filament_flow_ratio=["0.99"]))
+    write(
+        profile_path(root, "process/" + name, False),
+        fixture("process", name, layer_height="0.12", wall_loops="4"),
+    )
+    write(
+        profile_path(root, "filament/OV PETG", False),
+        fixture("filament", "OV PETG", nozzle_temperature=["240"], filament_flow_ratio=["0.99"]),
+    )
     past = int(time.time()) - 4200
     router = Scheduler(root, {"one": moon}, clock=lambda: past)
     router.select("one", "OV Machine")
@@ -33,8 +38,10 @@ def seed(work, moon):
     bmoon = type(moon)(work, moon.vault, moon.port, "B")
     b = Client(other, bmoon, clock=lambda: past)
     b.host(SYSTEM)
-    write(profile_path(other, "process/OV Draft", False),
-          fixture("process", "OV Draft", layer_height="0.28", wall_loops="2"))
+    write(
+        profile_path(other, "process/OV Draft", False),
+        fixture("process", "OV Draft", layer_height="0.28", wall_loops="2"),
+    )
     b.enroll(["process/OV Draft"])
     require(b.cycle("enable"), "Ошибка клиента B")
     past += 600

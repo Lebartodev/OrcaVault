@@ -1,4 +1,5 @@
 """Полный путь Pages → локальный исполнитель → loopback → другой каталог данных."""
+
 import sys
 import tempfile
 import unittest
@@ -23,27 +24,47 @@ CODE = "; synthetic only\n; <b>проверка</b>"
 def page_for(root, address):
     current = SimpleNamespace(name="Мой принтер", address=address)
     current.config_value = lambda k: current.address if k == "print_host" else ""
+
     def collection(kind):
         def lookup(name):
             if name == SYSTEM[kind]:
                 return SimpleNamespace(is_system=True, config_value=lambda _: "")
             k = kind + "/" + name
             disk = scan(root)[0][k]
-            return SimpleNamespace(is_system=False, is_user=lambda: True, is_from_bundle=lambda: False,
-                                   file=str(profile_path(root, k, disk["base_dir"])))
+            return SimpleNamespace(
+                is_system=False,
+                is_user=lambda: True,
+                is_from_bundle=lambda: False,
+                file=str(profile_path(root, k, disk["base_dir"])),
+            )
+
         def names():
             return [SYSTEM[kind]] + [k.split("/")[1] for k in scan(root)[0] if k.startswith(kind + "/")]
-        return SimpleNamespace(preset_names=names, find_preset=lookup,
-                               edited_preset=lambda: SimpleNamespace(is_dirty=False))
-    bundle = SimpleNamespace(current_printer_preset=lambda: current, printers=collection("machine"),
-                             prints=collection("process"), filaments=collection("filament"))
-    host = SimpleNamespace(app_info=lambda: {"language": "ru_RU"}, preset_bundle=lambda: bundle,
-                           plater=lambda: SimpleNamespace(is_presets_dirty=lambda: False))
+
+        return SimpleNamespace(
+            preset_names=names, find_preset=lookup, edited_preset=lambda: SimpleNamespace(is_dirty=False)
+        )
+
+    bundle = SimpleNamespace(
+        current_printer_preset=lambda: current,
+        printers=collection("machine"),
+        prints=collection("process"),
+        filaments=collection("filament"),
+    )
+    host = SimpleNamespace(
+        app_info=lambda: {"language": "ru_RU"},
+        preset_bundle=lambda: bundle,
+        plater=lambda: SimpleNamespace(is_presets_dirty=lambda: False),
+    )
     saved = SimpleNamespace(name="PresetSaved")
     switch = SimpleNamespace(name="PresetSelected")
-    fake = SimpleNamespace(pages=SimpleNamespace(PagesPluginCapabilityBase=object), base=object,
-                           plugin=lambda cls: cls, host=host,
-                           LifecycleEvent=SimpleNamespace(PresetSaved=saved, PresetSelected=switch))
+    fake = SimpleNamespace(
+        pages=SimpleNamespace(PagesPluginCapabilityBase=object),
+        base=object,
+        plugin=lambda cls: cls,
+        host=host,
+        LifecycleEvent=SimpleNamespace(PresetSaved=saved, PresetSelected=switch),
+    )
     source = manage.plugin_files(root)[0].read_bytes()
     scope = {}
     with patch.dict(sys.modules, orca=fake):
@@ -67,8 +88,10 @@ class Installed(unittest.TestCase):
         for name in "AB":
             data = self.home / name
             prepare(data, self.vault, self.server.server_port)
-        write(profile_path(self.home / "A", KEY, False),
-              fixture("process", NAME, layer_height="0.18", before_layer_change_gcode=CODE))
+        write(
+            profile_path(self.home / "A", KEY, False),
+            fixture("process", NAME, layer_height="0.18", before_layer_change_gcode=CODE),
+        )
 
     def pair(self, name):
         root = manage.install(self.home / name, "default")
@@ -77,8 +100,9 @@ class Installed(unittest.TestCase):
 
     def send(self, page, worker, action, **args):
         state = page.replies[-1] if page.replies else {}
-        envelope = dict(action=action, stamp=state.get("stamp"), generation=state.get("generation"),
-                        confirmed=True)
+        envelope = dict(
+            action=action, stamp=state.get("stamp"), generation=state.get("generation"), confirmed=True
+        )
         page.on_message(dict(envelope, **args))
         service(*worker)
         page.on_message(dict(action="poll"))
@@ -88,11 +112,11 @@ class Installed(unittest.TestCase):
 
     def test_install_update_remove_preserves_state_and_configuration(self):
         data = self.home / "A"
-        before = {p:p.read_bytes() for p in data.rglob("*") if p.is_file()}
+        before = {p: p.read_bytes() for p in data.rglob("*") if p.is_file()}
         root = self.pair("A")
         record = manage.installed(root)
         plugin, state = manage.plugin_files(root)
-        write(state, {"enabled":False})
+        write(state, {"enabled": False})
         manage.install(data, "default")
         self.assertFalse(read(state)["enabled"])
         self.assertEqual(manage.installed(root)["device"], record["device"])
@@ -103,7 +127,7 @@ class Installed(unittest.TestCase):
         manage.uninstall(root)
         self.assertFalse(plugin.exists() or state.exists())
         self.assertEqual(set(manage.bindings(root)), {self.vault})
-        self.assertEqual(before, {p:p.read_bytes() for p in before})
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
         self.assertEqual(manage.installed(manage.install(data, "default"))["device"], record["device"])
         self.assertEqual(self.server.posts, [])
 
@@ -149,8 +173,10 @@ class Installed(unittest.TestCase):
         root = manage.install(self.home / "A", "default")
         secret = uuid4().hex
         self.server.auth = ("X-Api-Key", secret)
-        with patch.object(manage.sys.stdin, "isatty", return_value=True), \
-                patch.object(manage.getpass, "getpass", return_value=secret):
+        with (
+            patch.object(manage.sys.stdin, "isatty", return_value=True),
+            patch.object(manage.getpass, "getpass", return_value=secret),
+        ):
             manage.bind(root, self.url, self.vault, "api-key")
             with manage.session(root) as worker:
                 self.send(page_for(root, self.url), worker, "connect", mode="orca")
@@ -161,7 +187,7 @@ class Installed(unittest.TestCase):
     def test_binding_and_lifecycle_guard(self):
         root = self.pair("A")
         page = page_for(root, self.url.removeprefix("http://"))
-        page.on_message({"action":"hello"})
+        page.on_message({"action": "hello"})
         self.assertIn("error", page.replies[-1])
         with manage.session(root) as worker:
             self.assertTrue(self.send(page, worker, "hello")["installed"])
@@ -248,10 +274,12 @@ class Installed(unittest.TestCase):
 
     def test_interrupted_install_can_resume_without_replacing_foreign_files(self):
         data = self.home / "A"
+
         def interrupt(path, *args, **kwargs):
             if path.name == "installation.json" and manage.plugin_files(data / ".orcavault")[0].exists():
                 raise OSError("interruption")
             return write(path, *args, **kwargs)
+
         with patch.object(manage, "write", side_effect=interrupt), self.assertRaises(OSError):
             manage.install(data, "default")
         root = manage.install(data, "default")
@@ -267,10 +295,12 @@ class Installed(unittest.TestCase):
     def test_interrupted_uninstall_preserves_device_on_reinstall(self):
         root = self.pair("A")
         original = manage.installed(root)["device"]
+
         def interrupt(path, *args, **kwargs):
             if path.name == "installation.json":
                 raise OSError("interruption")
             return write(path, *args, **kwargs)
+
         with patch.object(manage, "write", side_effect=interrupt), self.assertRaises(OSError):
             manage.uninstall(root)
         self.assertEqual(manage.installed(manage.install(root.parent, "default"))["device"], original)
@@ -286,10 +316,12 @@ class Installed(unittest.TestCase):
             write(path, dict(read(path), layer_height="invalid"))
             scope = page.on_message.__globals__
             snapshot = scope["snapshot"]
+
             def unavailable(addresses):
                 host = snapshot(addresses)
                 host["loaded"].pop(KEY)
                 return host
+
             scope["snapshot"] = unavailable
             self.assertIn(KEY, self.send(page, worker, "manual")["errors"])
         try:
@@ -297,15 +329,15 @@ class Installed(unittest.TestCase):
         except ValueError:
             pass
         db = RemoteMoon(self.url, self.vault).inventory()
-        self.assertNotIn("invalid", str([x.get("payload",{}).get("layer_height") for x in db.values()]))
+        self.assertNotIn("invalid", str([x.get("payload", {}).get("layer_height") for x in db.values()]))
         write(path, dict(read(path), layer_height="0.29"))
         with manage.session(root) as worker:
             self.assertFalse(self.send(page_for(root, self.url), worker, "status")["errors"])
         db = RemoteMoon(self.url, self.vault).inventory()
-        self.assertTrue(any(x.get("payload",{}).get("layer_height") == "0.29" for x in db.values()))
+        self.assertTrue(any(x.get("payload", {}).get("layer_height") == "0.29" for x in db.values()))
 
     def test_two_clients_review_apply_and_return(self):
-        a,b = self.pair("A"), self.pair("B")
+        a, b = self.pair("A"), self.pair("B")
         with manage.session(a) as worker:
             page = page_for(a, self.url)
             self.send(page, worker, "connect", mode="orca")

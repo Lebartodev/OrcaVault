@@ -1,4 +1,5 @@
 """Запуск из корня проекта через python -m unittest или python -m tests.<модуль>."""
+
 import sys
 from pathlib import Path
 

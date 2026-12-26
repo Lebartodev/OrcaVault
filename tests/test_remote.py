@@ -1,4 +1,5 @@
 """Проверка внешнего транспорта на раздельных loopback БД."""
+
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -51,18 +52,26 @@ class Remote(TestCase):
         with self.assertRaisesRegex(ValueError, "UUID"):
             c.request("POST", uuid4().hex, {})
         c = RemoteMoon(self.address, self.vault, writable=True)
-        for method, key in [("POST","meta"), ("POST","a.b"), ("DELETE",uuid4().hex), ("POST", "arbitrary")]:
+        for method, key in [
+            ("POST", "meta"),
+            ("POST", "a.b"),
+            ("DELETE", uuid4().hex),
+            ("POST", "arbitrary"),
+        ]:
             with self.assertRaises(ValueError):
                 c.request(method, key, {})
         self.assertFalse(c.can_compact)
         self.assertEqual(self.server.posts, [])
 
     def test_no_initialization_on_ambiguous_reply(self):
-        for status, body in [(302, b""), (404, b"Not found"),
-                             (404, b'{"error":{"code":404,"message":"Access policy not found for namespace orcavault"}}'),
-                             (404, b'{"error":{"code":404,"message":"Namespace orcavault_other not found"}}'),
-                             (404, b'{"error":{"code":404,"message":"Key in namespace orcavault not found"}}'),
-                             (200, b'{"result":{"namespace":"orcavault","key":null,"value":null,"value":{}}}')]:
+        for status, body in [
+            (302, b""),
+            (404, b"Not found"),
+            (404, b'{"error":{"code":404,"message":"Access policy not found for namespace orcavault"}}'),
+            (404, b'{"error":{"code":404,"message":"Namespace orcavault_other not found"}}'),
+            (404, b'{"error":{"code":404,"message":"Key in namespace orcavault not found"}}'),
+            (200, b'{"result":{"namespace":"orcavault","key":null,"value":null,"value":{}}}'),
+        ]:
             with self.subTest(status=status), patch("transport.HTTPConnection") as conn:
                 reply = conn.return_value.getresponse.return_value
                 reply.status, reply.read.return_value = status, body
@@ -95,9 +104,18 @@ class Remote(TestCase):
         self.assertFalse(c.queue)
 
     def test_invalid_urls_do_not_connect(self):
-        for url in ["file:///tmp", self.address + "/abc", self.address + "?a=1", self.address + "#x",
-                    self.address.replace("//", "//user@"), "http://example.invalid:0", "http://bad host",
-                    "http://example.invalid\\", "https://x.invalid\n", "http://example.invalid:"]:
+        for url in [
+            "file:///tmp",
+            self.address + "/abc",
+            self.address + "?a=1",
+            self.address + "#x",
+            self.address.replace("//", "//user@"),
+            "http://example.invalid:0",
+            "http://bad host",
+            "http://example.invalid\\",
+            "https://x.invalid\n",
+            "http://example.invalid:",
+        ]:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 RemoteMoon(url)
         with self.assertRaisesRegex(ValueError, "HTTPS"):
@@ -105,7 +123,7 @@ class Remote(TestCase):
         self.assertTrue(RemoteMoon("https://server.invalid", auth="jwt", secret="synthetic").secure)
 
     def test_authorization_and_rejections(self):
-        for mode, header, prefix in [("api-key","X-Api-Key",""), ("jwt","Authorization","Bearer ")]:
+        for mode, header, prefix in [("api-key", "X-Api-Key", ""), ("jwt", "Authorization", "Bearer ")]:
             secret = uuid4().hex
             self.server.auth = header, prefix + secret
             with self.assertRaisesRegex(ValueError, "401") as fail:
@@ -147,7 +165,7 @@ class Remote(TestCase):
             c.host(SYSTEM)
             c.enroll([selected])
             self.assertTrue(c.cycle(closed=True), c.errors)
-            c.host(SYSTEM, loaded={selected:False})
+            c.host(SYSTEM, loaded={selected: False})
             self.assertTrue(c.cycle(), c.errors)
             clients.append(c)
         self.server.offline = True
@@ -157,9 +175,9 @@ class Remote(TestCase):
             self.assertFalse(c.cycle())
             self.assertEqual(len(c.queue), 1)
         self.server.offline = False
-        a,b = clients
+        a, b = clients
         pid = a.by_key()[selected]
-        for c in [a,b,a]:
+        for c in [a, b, a]:
             self.assertTrue(c.cycle(), c.errors)
         self.assertEqual(set(a.conflicts[pid]["fields"]), {"pressure_advance"})
         self.assertEqual(set(b.conflicts[pid]["fields"]), {"pressure_advance"})

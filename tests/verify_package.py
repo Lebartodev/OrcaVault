@@ -1,4 +1,5 @@
 """Проверка содержимого 0.5.1 и автономной установки на чистом стенде, без запуска Orca."""
+
 import hashlib
 import subprocess
 import sys
@@ -35,6 +36,7 @@ def smoke(home):
         check(tag not in code, tag)
     if sys.platform == "win32":
         import manage
+
         with patch.object(manage, "ensure_closed"):
             check(manage.install(data, "default") == root, "Установка")
             adapter = manage.plugin_files(root)[0]
@@ -55,12 +57,23 @@ def main():
             check((target / name).resolve().is_relative_to(target), name)
             check(file.resolve().is_relative_to(ROOT) and archive.read(name) == file.read_bytes(), name)
         archive.extractall(target)
-        subprocess.run([sys.executable, "-I", "-S", "-B", "-X", "utf8", str(Path(__file__).resolve()), "--smoke"],
-                       cwd=target, check=True, timeout=30)
+        subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(Path(__file__).resolve()), "--smoke"],
+            cwd=target,
+            check=True,
+            timeout=30,
+        )
         if sys.platform == "win32":
-            subprocess.run([sys.executable, "-E", "-S", "-B", "-X", "utf8", "ui/manage.py", "--help"],
-                           cwd=target, check=True, stdout=subprocess.DEVNULL, timeout=30)
-        print(ARCHIVE.name, hashlib.sha256(ARCHIVE.read_bytes()).hexdigest().upper(), len(names), "files OK")
+            subprocess.run(
+                [sys.executable, "-E", "-S", "-B", "-X", "utf8", "ui/manage.py", "--help"],
+                cwd=target,
+                check=True,
+                stdout=subprocess.DEVNULL,
+                timeout=30,
+            )
+        print(
+            ARCHIVE.name, hashlib.sha256(ARCHIVE.read_bytes()).hexdigest().upper(), len(names), "files OK"
+        )
 
 
 if __name__ == "__main__":

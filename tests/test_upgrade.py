@@ -1,4 +1,5 @@
 """Совместимость с сохранёнными форматами без распаковки старых сборок."""
+
 from hashlib import sha256
 from pathlib import Path
 import tempfile
@@ -29,10 +30,17 @@ class Upgrade(unittest.TestCase):
         plugin.parent.mkdir(parents=True)
         plugin.write_bytes(b'# version = "0.5.0"\n')
         write(plugin.parent / ".install_state.json", {"enabled": False})
-        write(root / "installation.json", dict(device=uuid4().hex, account="default", version="0.5.0",
-                                               sha256=sha256(plugin.read_bytes()).hexdigest()))
+        write(
+            root / "installation.json",
+            dict(
+                device=uuid4().hex,
+                account="default",
+                version="0.5.0",
+                sha256=sha256(plugin.read_bytes()).hexdigest(),
+            ),
+        )
         initial = manage.installed(data / ".orcavault")
-        profiles = {p:p.read_bytes() for p in (data / "user").rglob("*.json")}
+        profiles = {p: p.read_bytes() for p in (data / "user").rglob("*.json")}
         with patch.object(manage, "ensure_closed"):
             root = manage.install(data, "default")
             updated = manage.installed(root)
@@ -41,7 +49,7 @@ class Upgrade(unittest.TestCase):
             self.assertNotEqual(updated["sha256"], initial["sha256"])
             self.assertFalse(read(manage.plugin_files(root)[1])["enabled"])
             manage.uninstall(root)
-        self.assertEqual(profiles, {p:p.read_bytes() for p in (data / "user").rglob("*.json")})
+        self.assertEqual(profiles, {p: p.read_bytes() for p in (data / "user").rglob("*.json")})
 
     def test_from_040_stage_c(self):
         work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -62,15 +70,18 @@ class Upgrade(unittest.TestCase):
         for key in ("approved_code", "drop_checks"):
             store.data.pop(key, None)
         store.commit(lambda _: None)
-        profiles = {p:p.read_bytes() for p in (root / "user").rglob("*.json")}
+        profiles = {p: p.read_bytes() for p in (root / "user").rglob("*.json")}
         config = (root / "OrcaSlicer.conf").read_bytes()
         original = read(root / ".ov-stage-c")
         for client in "AB":
             install(work / client)
-        self.assertIn(f'version = "{manage.VERSION}"', (root / "orca_plugins/orcavault/orcavault.py").read_text("utf-8"))
+        self.assertIn(
+            f'version = "{manage.VERSION}"',
+            (root / "orca_plugins/orcavault/orcavault.py").read_text("utf-8"),
+        )
         with connection(work, vault, 0, "A") as moon:
-            router = Scheduler(root, {"one":moon})
-            result = execute(router, {"action":"manual"}, host(root))
+            router = Scheduler(root, {"one": moon})
+            result = execute(router, {"action": "manual"}, host(root))
             self.assertTrue(result["online"])
             self.assertFalse(result["errors"])
             self.assertEqual(len(result["trash"]), 1)
@@ -79,5 +90,5 @@ class Upgrade(unittest.TestCase):
             row = next(r for r in result["rows"] if r["key"] == "filament/OV ABS")
             self.assertEqual(len(result["versions"][row["pid"]]), 3)
             self.assertFalse(result["queued"] or result["pending"])
-        self.assertEqual(profiles, {p:p.read_bytes() for p in (root / "user").rglob("*.json")})
+        self.assertEqual(profiles, {p: p.read_bytes() for p in (root / "user").rglob("*.json")})
         self.assertEqual(config, (root / "OrcaSlicer.conf").read_bytes())

@@ -1,4 +1,5 @@
 """Moonraker Database Item. Фиксированный API без прокси, cookies и перенаправлений."""
+
 import json
 import re
 import sqlite3
@@ -49,8 +50,7 @@ class Moon:
         return self._exchange(method, key, value)
 
     def _exchange(self, method, key=None, value=None):
-        require(method in ("GET", "POST", "DELETE") and (method == "GET" or key),
-                "Неизвестная команда")
+        require(method in ("GET", "POST", "DELETE") and (method == "GET" or key), "Неизвестная команда")
         params = dict(namespace=self.namespace)
         if key is not None:
             require(re.fullmatch(r"[a-z0-9_]{1,80}", key), "Недопустимый ключ")
@@ -82,18 +82,42 @@ class Moon:
                 msg = error.get("message") if isinstance(error, dict) else None
                 # Для создания БД принимается только явное отсутствие всего namespace.
                 ns = rf"""['"]?{self.namespace}['"]?"""
-                if (method == "GET" and isinstance(msg, str) and error.get("code") == 404 and
-                    ((key is None and re.fullmatch(
-                        rf"(?:namespace {ns} (?:not found|does not exist|not registered)|unknown namespace:? {ns})[.]?",
-                        msg.strip(), re.I)) or
-                     (key and re.search(r"\b" + self.namespace + r"\b", msg)
-                      and re.search(r"\b" + key + r"\b", msg)
-                      and re.search("not found|not exist|not registered|unknown namespace|not in database", msg, re.I)))):
+                if (
+                    method == "GET"
+                    and isinstance(msg, str)
+                    and error.get("code") == 404
+                    and (
+                        (
+                            key is None
+                            and re.fullmatch(
+                                rf"(?:namespace {ns} (?:not found|does not exist|not registered)|unknown namespace:? {ns})[.]?",
+                                msg.strip(),
+                                re.I,
+                            )
+                        )
+                        or (
+                            key
+                            and re.search(r"\b" + self.namespace + r"\b", msg)
+                            and re.search(r"\b" + key + r"\b", msg)
+                            and re.search(
+                                "not found|not exist|not registered|unknown namespace|not in database",
+                                msg,
+                                re.I,
+                            )
+                        )
+                    )
+                ):
                     raise MissingItem("Не найдено хранилище или ключ")
                 raise ValueError("Доступ к БД · HTTP 404")
             result = reply.get("result")
-            require(isinstance(result, dict) and result.get("namespace") == self.namespace
-                    and "key" in result and result["key"] == key and "value" in result, "Чужой ответ")
+            require(
+                isinstance(result, dict)
+                and result.get("namespace") == self.namespace
+                and "key" in result
+                and result["key"] == key
+                and "value" in result,
+                "Чужой ответ",
+            )
             return result["value"]
         except (OSError, HTTPException) as exc:
             raise Offline() from exc
@@ -102,8 +126,10 @@ class Moon:
 
     def inventory(self):
         db = self.request("GET")
-        require(isinstance(db, dict) and db.get("meta") == {"schema": 2, "vault": self.vault},
-                "Схема или UUID хранилища изменились")
+        require(
+            isinstance(db, dict) and db.get("meta") == {"schema": 2, "vault": self.vault},
+            "Схема или UUID хранилища изменились",
+        )
         return db
 
     def put(self, key, value):
@@ -116,19 +142,29 @@ class Moon:
 
 class RemoteMoon(Moon):
     """Отдельное подключение с привязкой к UUID. Общей блокировки между ПК нет."""
+
     namespace = "orcavault"
     can_compact = False
 
     def __init__(self, address, vault=None, *, auth="trusted", secret=None, writable=False):
-        require(isinstance(address, str) and not re.search(r"[\x00-\x20\x7f\s\\?#@]", address), "Некорректный адрес")
+        require(
+            isinstance(address, str) and not re.search(r"[\x00-\x20\x7f\s\\?#@]", address),
+            "Некорректный адрес",
+        )
         try:
             url = urlsplit(address)
             host, port = url.hostname, url.port
         except ValueError:
             raise ValueError("Некорректный адрес") from None
-        require(url.scheme in ("https", "http") and url.path in ("", "/") and
-                host and re.fullmatch(r"[a-z0-9][a-z0-9.:-]{0,252}", host) and
-                port != 0 and not url.netloc.endswith(":"), "Некорректный адрес")
+        require(
+            url.scheme in ("https", "http")
+            and url.path in ("", "/")
+            and host
+            and re.fullmatch(r"[a-z0-9][a-z0-9.:-]{0,252}", host)
+            and port != 0
+            and not url.netloc.endswith(":"),
+            "Некорректный адрес",
+        )
         self.secure = url.scheme == "https"
         self.host = host
         self.port = port or (443 if self.secure else 80)
@@ -138,10 +174,16 @@ class RemoteMoon(Moon):
         if auth == "trusted":
             require(secret is None, "Лишние реквизиты")
         else:
-            require(auth in ("api-key", "jwt") and isinstance(secret, str)
-                    and re.fullmatch(r"[!-~]{1,4096}", secret), "Проверьте реквизиты")
+            require(
+                auth in ("api-key", "jwt")
+                and isinstance(secret, str)
+                and re.fullmatch(r"[!-~]{1,4096}", secret),
+                "Проверьте реквизиты",
+            )
             require(self.secure or self.host in ("127.0.0.1", "::1"), "Для ключа требуется HTTPS")
-            self.auth = ({"X-Api-Key": secret} if auth == "api-key" else {"Authorization": "Bearer " + secret})
+            self.auth = (
+                {"X-Api-Key": secret} if auth == "api-key" else {"Authorization": "Bearer " + secret}
+            )
 
     def guard(self):
         # Неизменяемые ревизии допускают независимые публикации. Очистка выключена.
@@ -149,8 +191,10 @@ class RemoteMoon(Moon):
 
     def identify(self):
         meta = self._exchange("GET", "meta")
-        require(isinstance(meta, dict) and meta.get("schema") == 2 and
-                set(meta) == {"schema", "vault"}, "Схема или UUID хранилища изменились")
+        require(
+            isinstance(meta, dict) and meta.get("schema") == 2 and set(meta) == {"schema", "vault"},
+            "Схема или UUID хранилища изменились",
+        )
         found = uid(meta["vault"])
         require(self.vault is None or self.vault == found, "Схема или UUID хранилища изменились")
         return found
@@ -168,8 +212,13 @@ class RemoteMoon(Moon):
 
     def request(self, method, key=None, value=None):
         if method != "GET":
-            require(method == "POST" and self.writable and self.vault and key and
-                    re.fullmatch(r"(?:[a-f0-9]{32}|device_[a-f0-9]{32})", key),
-                    "Запись в это хранилище запрещена")
+            require(
+                method == "POST"
+                and self.writable
+                and self.vault
+                and key
+                and re.fullmatch(r"(?:[a-f0-9]{32}|device_[a-f0-9]{32})", key),
+                "Запись в это хранилище запрещена",
+            )
             self.identify()
         return self._exchange(method, key, value)

@@ -36,8 +36,9 @@ class Graph(unittest.TestCase):
         self.assertFalse(errors)
 
     def test_cycle_missing_and_unrelated(self):
-        ordered, errors = order({"a": ["b"], "b": ["a"], "c": ["a"], "d": ["missing"], "ok": []},
-                                ["c", "d", "ok"])
+        ordered, errors = order(
+            {"a": ["b"], "b": ["a"], "c": ["a"], "d": ["missing"], "ok": []}, ["c", "d", "ok"]
+        )
         self.assertEqual(ordered, ["ok"])
         self.assertTrue(all(k in errors for k in ["a", "b", "c", "d"]))
 

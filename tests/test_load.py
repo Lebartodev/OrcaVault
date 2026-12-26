@@ -1,4 +1,5 @@
 """Локальная самопроверка обоих сценариев на малых наборах."""
+
 import unittest
 from .stress import bulk, concurrent_clients
 

@@ -1,4 +1,5 @@
 """OrcaVault 0.5.1 для Windows. Выберите конкретный каталог данных OrcaSlicer."""
+
 import argparse
 import getpass
 import hashlib
@@ -31,14 +32,17 @@ def ensure_closed():
     if ((Get-AppxPackage -Name OrcaSlicer.OrcaSlicer).Version.ToString() -ne '2.5.4.0') {exit 2}
     if (Get-CimInstance Win32_Process -Filter "name='orca-slicer.exe'") {exit 3}
     """
-    result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
-                            capture_output=True, timeout=20)
+    result = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command], capture_output=True, timeout=20
+    )
     require(result.returncode == 0, "Закройте все окна OrcaSlicer и проверьте MSIX 2.5.4.0")
 
 
 def directory(data):
-    require(checked(data).is_dir() and checked(data / "OrcaSlicer.conf").is_file(),
-            "Укажите полный путь к каталогу с OrcaSlicer.conf")
+    require(
+        checked(data).is_dir() and checked(data / "OrcaSlicer.conf").is_file(),
+        "Укажите полный путь к каталогу с OrcaSlicer.conf",
+    )
     return checked(data / ".orcavault")
 
 
@@ -63,9 +67,12 @@ def installed(root):
     uid(record["device"])
     require(profile_dir(root).is_dir(), "Папка профилей недоступна")
     plugin, _ = plugin_files(root)
-    require(record["sha256"] and plugin.is_file() and
-            hashlib.sha256(plugin.read_bytes()).hexdigest() == record["sha256"],
-            "Адаптер отсутствует или изменён. Проверьте установку")
+    require(
+        record["sha256"]
+        and plugin.is_file()
+        and hashlib.sha256(plugin.read_bytes()).hexdigest() == record["sha256"],
+        "Адаптер отсутствует или изменён. Проверьте установку",
+    )
     return record
 
 
@@ -112,10 +119,14 @@ def install(data, account):
         if previous.get("sha256"):
             installed(root)
         else:
-            require(not plugin.parent.exists() or not any(plugin.parent.iterdir()), "Занята папка установки")
+            require(
+                not plugin.parent.exists() or not any(plugin.parent.iterdir()), "Занята папка установки"
+            )
         device = uid(previous["device"]) if previous else uuid4().hex
         raw = render_plugin(root, profiles, installed=True).encode("utf-8")
-        record = dict(device=device, account=account, version=VERSION, sha256=hashlib.sha256(raw).hexdigest())
+        record = dict(
+            device=device, account=account, version=VERSION, sha256=hashlib.sha256(raw).hexdigest()
+        )
         write(intent, dict(before=previous.get("sha256"), next=record), create=True)
         plugin.parent.mkdir(parents=True, exist_ok=True)
         checked(root / "mail").mkdir(exist_ok=True)
@@ -145,8 +156,11 @@ def uninstall(root):
             return
         record = installed(root)
         plugin, _ = plugin_files(root)
-        write(root / "install.pending.json",
-              dict(before=record["sha256"], next=dict(record, sha256=None)), create=True)
+        write(
+            root / "install.pending.json",
+            dict(before=record["sha256"], next=dict(record, sha256=None)),
+            create=True,
+        )
         installed(root)
         plugin.unlink()
         recover_installation(root)
@@ -173,16 +187,21 @@ def bind(root, address, vault, mode):
         moon = RemoteMoon(address, uid(vault), **credentials(address, mode))
         moon.identify()
         saved = bindings(root)
-        require(all(k == vault or v["address"] != moon.address for k, v in saved.items()),
-                "По этому адресу уже привязано другое хранилище")
-        require(vault not in saved or saved[vault]["address"] == moon.address,
-                "Для этого UUID уже указан другой адрес")
+        require(
+            all(k == vault or v["address"] != moon.address for k, v in saved.items()),
+            "По этому адресу уже привязано другое хранилище",
+        )
+        require(
+            vault not in saved or saved[vault]["address"] == moon.address,
+            "Для этого UUID уже указан другой адрес",
+        )
         saved[vault] = dict(address=moon.address, auth=mode)
         write(root / "bindings.json", saved)
 
 
 class LiveRouter(Scheduler):
     """После запуска и смены принтера ждём подтверждения от Host."""
+
     def __init__(self, root, moons, **kwargs):
         self.ready = False
         self.unconfirmed = set(checked(root / "mail").glob("*.switch"))
@@ -209,8 +228,12 @@ class LiveRouter(Scheduler):
 
     def observed_event(self, event_id, envelope):
         name = envelope["active"]
-        if (envelope["event"] == "PresetSelected" or name != self.printer or
-                envelope["mismatch"] or envelope["slot"] not in (None, self.slot)):
+        if (
+            envelope["event"] == "PresetSelected"
+            or name != self.printer
+            or envelope["mismatch"]
+            or envelope["slot"] not in (None, self.slot)
+        ):
             self.select(None, None)
             return
         if self.ready and self.active and envelope["event"] == "PresetSaved":
@@ -233,8 +256,9 @@ def router_for(root, run):
     moons = {}
     for vault, info in bindings(root).items():
         address = info["address"]
-        moons[vault] = ConnectedMoon(address, uid(vault), record["device"],
-                                     **credentials(address, info["auth"]))
+        moons[vault] = ConnectedMoon(
+            address, uid(vault), record["device"], **credentials(address, info["auth"])
+        )
     require(moons, "Сначала привяжите хранилище командой bind")
     mail = checked(root / "mail")
     return LiveRouter(root, moons, changed=lambda: any(mail.glob(run + "-*.switch")))
@@ -246,7 +270,7 @@ def session(root):
         run = uuid4().hex
         router = router_for(root, run)
         marker = checked(root / "session.json")
-        write(marker, dict(id=run, addresses={k:m.address for k, m in router.moons.items()}))
+        write(marker, dict(id=run, addresses={k: m.address for k, m in router.moons.items()}))
         try:
             yield router, run
         finally:
@@ -272,8 +296,10 @@ def serve(root):
 def apply(root):
     with exclusive(root):
         ensure_closed()
-        require(not any(checked(root / "mail").glob("*.switch")),
-                "Смена принтера не подтверждена. Откройте вкладку OrcaVault")
+        require(
+            not any(checked(root / "mail").glob("*.switch")),
+            "Смена принтера не подтверждена. Откройте вкладку OrcaVault",
+        )
         router = router_for(root, uuid4().hex)
         c = router.active
         require(c is not None, "Сначала выберите принтер во вкладке OrcaVault")

@@ -8,6 +8,7 @@
 # version = "0.5.1"
 # ///
 """Адаптер Pages. Лишь локальный снимок Host и почтовый ящик текущего сеанса."""
+
 import json
 import time
 from pathlib import Path
@@ -48,9 +49,11 @@ def snapshot(addresses):
     active = bundle.current_printer_preset()
     loaded, systems, values, bases = {}, [], {}, {}
     dirty = orca.host.plater().is_presets_dirty()
-    for kind, collection, option in (("machine", bundle.printers, "printable_height"),
-                                     ("process", bundle.prints, "layer_height"),
-                                     ("filament", bundle.filaments, "nozzle_temperature")):
+    for kind, collection, option in (
+        ("machine", bundle.printers, "printable_height"),
+        ("process", bundle.prints, "layer_height"),
+        ("filament", bundle.filaments, "nozzle_temperature"),
+    ):
         system = collection.find_preset(SYSTEM[kind])
         if system and system.is_system:
             systems.append(kind)
@@ -85,9 +88,16 @@ def snapshot(addresses):
                 values[k + "/walls"] = preset.config_value("wall_loops")
     address = active.config_value("print_host")
     slot = match(address, addresses)
-    info = dict(loaded=loaded, systems=systems, dirty=bool(dirty), active=active.name, bases=bases,
-                language=orca.host.app_info().get("language", "en"),
-                slot=slot, mismatch=bool(INSTALLED and address and not slot))
+    info = dict(
+        loaded=loaded,
+        systems=systems,
+        dirty=bool(dirty),
+        active=active.name,
+        bases=bases,
+        language=orca.host.app_info().get("language", "en"),
+        slot=slot,
+        mismatch=bool(INSTALLED and address and not slot),
+    )
     info["values"] = values
     return info
 
@@ -147,8 +157,17 @@ class Vault(orca.pages.PagesPluginCapabilityBase):
                     changed = current.name != route["printer"] or (address and slot != route["slot"])
                 except (KeyError, OSError, TypeError, ValueError):
                     changed = True
-                self.send(dict(event=event.name, mode=ctx.msg, name=name, active=current.name,
-                               slot=slot, mismatch=bool(address and not slot)), switch or changed or bool(address and not slot))
+                self.send(
+                    dict(
+                        event=event.name,
+                        mode=ctx.msg,
+                        name=name,
+                        active=current.name,
+                        slot=slot,
+                        mismatch=bool(address and not slot),
+                    ),
+                    switch or changed or bool(address and not slot),
+                )
                 return
             self.send(dict(event=event.name, mode=ctx.msg, name=name), switch)
             record(event.name, name=name, mode=ctx.msg)
@@ -184,8 +203,16 @@ class Vault(orca.pages.PagesPluginCapabilityBase):
                 data["slot"] = slot
             if action == "hello":
                 record("host", **host)
-                self.post_message(dict(hello=True, active=self.printer, slot=host["slot"], addresses=addresses,
-                                       installed=INSTALLED, language=host["language"]))
+                self.post_message(
+                    dict(
+                        hello=True,
+                        active=self.printer,
+                        slot=host["slot"],
+                        addresses=addresses,
+                        installed=INSTALLED,
+                        language=host["language"],
+                    )
+                )
                 return
             self.waiting = self.send(dict(request=data, host=host))
         except Exception as exc:
@@ -197,4 +224,3 @@ class Vault(orca.pages.PagesPluginCapabilityBase):
 class Package(orca.base):
     def register_capabilities(self):
         orca.register_capability(Vault)
-

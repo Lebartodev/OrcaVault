@@ -1,4 +1,5 @@
 """Временный тестовый Host для браузерного теста. Собственный транспорт через stdin/stdout."""
+
 import json
 import sys
 import tempfile
@@ -37,11 +38,11 @@ def main():
             req = json.loads(line)
             try:
                 if req["action"] == "hello":
-                    result = dict(hello=True, addresses={k:m.address for k,m in moons.items()}, **info)
+                    result = dict(hello=True, addresses={k: m.address for k, m in moons.items()}, **info)
                 else:
                     if req["action"] == "switch_test":
                         slot = req["slot"]
-                        info.update(slot=slot, active="OV Alt" if slot=="two" else "OV Machine")
+                        info.update(slot=slot, active="OV Alt" if slot == "two" else "OV Machine")
                         req["action"] = "connect"
                     result = execute(router, req, info)
             except ValueError as ex:
