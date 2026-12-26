@@ -25,7 +25,9 @@ def unique_fields(pairs):
 
 def read(path, *, max_bytes=MAX_FILE):
     require(checked(path).stat().st_size <= max_bytes, "Превышен размер файла стенда")
-    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
+    # При первом чтении utf-8-sig вызывает запись кэша кодека и запрос Orca без пути.
+    text = path.read_text(encoding="utf-8").removeprefix("\ufeff")
+    return json.loads(text, object_pairs_hook=unique_fields)
 
 
 def write(path, value, *, create=False, hit=lambda _: None, expected=None, max_bytes=MAX_FILE):

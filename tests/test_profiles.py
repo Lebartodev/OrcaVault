@@ -1,6 +1,10 @@
 """Проверка профилей. Только синтетика и loopback."""
 
 import json
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from files import profile_path, read, scan, write
@@ -21,6 +25,45 @@ def make(c, name, base=False, **fields):
 
 
 class Formats(TestCase):
+    def test_first_json_read_does_not_open_an_unnamed_file_for_writing(self):
+        # У Orca отдельный кэш Python. Запись через дескриптор вызывает запрос без пути.
+        probe = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from files import read
+
+def audit(event, args):
+    if event == "open" and isinstance(args[0], int):
+        print(args[1])
+
+sys.addaudithook(audit)
+assert read(Path(sys.argv[2])) == {"value": 42}
+"""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "profile.json"
+            path.write_bytes(b'\xef\xbb\xbf{"value":42}')
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-X",
+                    f"pycache_prefix={tmp}",
+                    "-c",
+                    probe,
+                    Path(__file__).resolve().parents[1] / "sync",
+                    path,
+                ],
+                capture_output=True,
+                check=True,
+                timeout=15,
+            )
+            self.assertEqual(result.stdout, b"")
+            path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+            with self.assertRaises(ValueError):
+                read(path)
+
     def test_json_types_do_not_merge_silently(self):
         from rules import merge
 
