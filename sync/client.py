@@ -939,7 +939,8 @@ class Client:
             n = self.s["attempt"]
             delay = (10, 30, 60)[min(n, 2)]
             self.s.update(attempt=n + 1, retry=int(self.clock()) + delay)
-            self.issue("HTTP", "Нет связи. Изменения сохранены в очереди")
+            message = "Нет связи. Изменения сохранены в очереди" if self.queue else "Нет связи с Moonraker"
+            self.issue("HTTP", message)
         except (ValueError, KeyError, TypeError, OSError) as exc:
             self.online = False
             self.s["retry"] = int(self.clock()) + 60

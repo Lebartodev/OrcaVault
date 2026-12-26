@@ -278,14 +278,35 @@ class NativeConnection(TestCase):
         write(path, dict(read(path), layer_height="0.31"))
         self.start()
         self.service.event("restart", "PresetSelected", self.host["active"], "printer", self.host)
-        self.assertEqual(self.call()["queued"], 1)
+        offline = self.call()
+        self.assertEqual(offline["queued"], 1)
+        self.assertFalse(offline["hasInventory"])
+        self.assertIn("в очереди", offline["errors"]["HTTP"])
+        states = {row["key"]: row["state"] for row in offline["rows"]}
+        self.assertEqual(states[P], "queued")
+        self.assertEqual(states["process/OV Parent"], "unverified")
+        self.assertEqual(states["process/OV Spare"], "unverified")
         self.server.offline = False
         self.service.router.active.s["retry"] = 1
         before = len(self.server.posts)
         self.service.tick()
         self.assertEqual(len(self.server.posts), before + 2)
-        self.assertEqual(self.call()["queued"], 0)
-        self.assertTrue(self.call()["online"])
+        online = self.call()
+        self.assertEqual(online["queued"], 0)
+        self.assertTrue(online["online"])
+        self.assertTrue(online["hasInventory"])
+        self.assertEqual(next(r["state"] for r in online["rows"] if r["key"] == P), "same")
+
+    def test_offline_preserves_last_inventory_even_when_empty(self):
+        state = self.connect()
+        self.assertEqual(state["versions"], {})
+        self.assertTrue(state["hasInventory"])
+        self.server.offline = True
+        offline = self.call("manual")
+        self.assertFalse(offline["online"])
+        self.assertTrue(offline["hasInventory"])
+        self.assertEqual(offline["queued"], 0)
+        self.assertEqual(offline["errors"]["HTTP"], "Нет связи с Moonraker")
 
     def test_denial_offline_and_stale_host_are_not_bindings(self):
         self.server.denied = True

@@ -68,7 +68,7 @@ function tool(key,ic,fn){
  const b=btn('',ic,fn,'tool');b.title=t(key);b.setAttribute('aria-label',t(key));return b
 }
 function tag(key,cls,ic){return el('span','badge '+cls,ic&&icon(ic),t(key))}
-const statuses={same:['green','check'],different:['amber','compare'],remote:['blue','down'],local:['neutral','devices'],pending:['amber','clock'],queued:['blue','clock'],missing:['red','warning'],error:['red','warning'],conflict:['red','compare']};
+const statuses={same:['green','check'],different:['amber','compare'],remote:['blue','down'],local:['neutral','devices'],pending:['amber','clock'],queued:['blue','clock'],missing:['red','warning'],error:['red','warning'],conflict:['red','compare'],unverified:['neutral','connection']};
 function status(row){
  const b=tag(row.state,...statuses[row.state]);if(row.error)b.title=translate(row.error);return b
 }
@@ -99,6 +99,7 @@ function table(headers,rows,cls=''){
 const tr=(...cells)=>el('tr','',cells.map(v=>el('td','',v)));
 function title(key,...right){return box('title',el('h1','',t(key)),...right)}
 const blocked=()=>!model.online||model.dirty;
+const inventoryMissing=()=>model.hasInventory===false;
 const revisions=()=>Object.values(model.versions||{}).flat().sort((a,b)=>b.at-a.at||b.depth-a.depth||b.op.localeCompare(a.op));
 const deviceName=id=>id==='merge'?t('merge'):model.devices?.[id]?t('pc')+' '+model.devices[id].name:id?.slice(0,8)||'—';
 function autoTheme(){
@@ -160,6 +161,7 @@ function receive({requestId:id,...msg}){
  if(switched||model.stamp!==msg.stamp){$('dialog').close();hideMenu()}
  if(switched){reset();$('feedback').hidden=true}
  if(settings&&model.limit!==msg.limit)delete settings.limit;
+ if(msg.hasInventory&&pf.state==='unverified')pf.state='';
  model=msg;info={...info,active:msg.active,detected:msg.detected,slot:msg.slot,language:msg.language||info.language};
  pref=msg.prefs||pref;appearance();
  if(waiting&&!switched&&waiting.vault===msg.vault&&waiting.generation===msg.generation){
@@ -195,6 +197,7 @@ function render(){
  const notes=$('alerts');notes.replaceChildren();
  const notice=(v,...a)=>notes.append(box('notice',icon('warning'),txt(v,'flex'),...a));
  if(model.bound){
+  if(!model.online&&model.hasInventory)notice(t('lastInventory'));
   if(model.dirty)notice(t('dirty'));
   for(const [pid,r] of Object.entries(model.reviews||{}))
    notice(r.name+' · '+t('review_code'),btn('review_code','compare',()=>reviewCode(pid),'link',blocked()));
@@ -239,6 +242,12 @@ function overview(main){
   const b=btn(key,ic,()=>filtered(state),'flat');b.append(el('b','',key==='queue'?model.queued:n),icon('right'));alerts.append(b)
  }
  const recent=card('recent','history');
+ if(inventoryMissing()){
+  recent.append(empty('historyUnavailable','history'));
+  card('devices','devices',small(t('inventoryUnavailable')));
+  card('storage','storage',small(t('inventoryUnavailable')));
+  return
+ }
  const items=revisions().slice(0,5);
  if(!items.length)recent.append(empty('noVersions','history'));
  for(const r of items){
@@ -264,9 +273,10 @@ function filteredRows(){
 function profiles(main){
  const filterChange=()=>{selected.clear();opened=null;$('detail').hidden=true;grid()};
  const filter=(label,ops,k)=>select(label,[['',t(label)],...ops.map(o=>[o,t(o)])],pf[k],v=>{pf[k]=v;filterChange()});
+ const states=Object.keys(statuses).filter(k=>k!=='unverified'||inventoryMissing());
  const scope=box('');scope.id='scope';const sheet=box('');sheet.id='sheet';
  main.append(title('profiles',small(t('total')+' · '+model.rows.length)),
-  box('tools',search('search',pf.search,v=>{pf.search=v;filterChange()}),filter('allTypes',kinds,'type'),filter('allStates',Object.keys(statuses),'state')),scope,sheet);
+  box('tools',search('search',pf.search,v=>{pf.search=v;filterChange()}),filter('allTypes',kinds,'type'),filter('allStates',states,'state')),scope,sheet);
  grid();if(opened)showDetail()
 }
 function grid(){
@@ -288,7 +298,9 @@ function grid(){
   menu.setAttribute('aria-haspopup','menu');
   const dep=r.locked?txt('🔗','small'):null;if(dep)dep.title=t('required');
   const presence=exists=>txt(t(exists?'yes':'no'),exists?'present':'absent');
-  const row=tr(mark,box('name',dep,el('b','',name),menu),box('row',icon(kind),t(kind)),presence(r.local),presence(r.remote),r.version?'v'+r.version:'—',shortDate(r.at),status(r));
+  const remote=inventoryMissing()?txt('—','absent'):presence(r.remote);
+  if(inventoryMissing())remote.title=t('unknown');
+  const row=tr(mark,box('name',dep,el('b','',name),menu),box('row',icon(kind),t(kind)),presence(r.local),remote,r.version?'v'+r.version:'—',shortDate(r.at),status(r));
   row.cells[6].title=iso(r.at);row.tabIndex=0;row.dataset.key=k;
   row.classList.toggle('selected',selected.has(k));row.classList.toggle('active',opened===k);
   row.setAttribute('aria-selected',String(selected.has(k)));
@@ -394,7 +406,7 @@ function showDetail(){
  panel.replaceChildren(box('stack',
   box('split',small(t('readOnly')),tool('close','close',closePanel)),
   box('row',tile(kind,colors[kind]),el('h2','',nameOf(opened))),
-  box('wrap',status(row),small(t('source')+' · '+t(row.local?'pc':'printer'))),
+  box('wrap',status(row),(row.local||row.remote)&&small(t('source')+' · '+t(row.local?'pc':'printer'))),
   row.error&&box('notice',translate(row.error)),
   kv('parent',data.inherits),modes,search('paramSearch',detail.q,v=>{detail.q=v;values()}),
   el('label','row small',check(t('diffOnly'),detail.diff,v=>{detail.diff=v;values()}),t('diffOnly')),content,tools));
@@ -521,6 +533,10 @@ function recover(r){
 function eventName(k){return t(({detach:'reasonDetach',drop:'reasonDrop'})[k]||k)}
 function forProfile(pid){hf={pid,device:'',time:''};chosen=[];go('history')}
 function historyView(main){
+ if(inventoryMissing()){
+  main.append(title('history'),box('card',empty('historyUnavailable','history')));
+  return
+ }
  const items=revisions(),ids=Object.keys(model.versions),byDevice=[...new Set(items.map(r=>r.device))];
  const since=hf.time==='1'?new Date().setHours(0,0,0,0)/1000:Date.now()/1000-86400*Number(hf.time);
  const versions=items.filter(r=>(!hf.pid||r.pid===hf.pid)&&(!hf.device||r.device===hf.device)&&(!hf.time||r.at>=since));
@@ -551,6 +567,10 @@ function historyView(main){
  main.append(box('card scroll',table(['','profile','time','device','operation',''],rows)))
 }
 function trashView(main){
+ if(inventoryMissing()){
+  main.append(title('trash'),box('card',empty('inventoryUnavailable','trash')));
+  return
+ }
  main.append(title('trash',small(t('total')+' · '+model.trash.length)),box('tools',small(t('retention'))));
  if(!model.trash.length){main.append(box('card',empty('noTrash','trash')));return}
  const rows=[...model.trash].sort((a,b)=>b.at-a.at).map(r=>{
@@ -651,7 +671,9 @@ function settingsView(main){
  const themeChoice=picker('theme',['auto','light','dark'],pref.theme,v=>change('theme',v));
  const appearance=box('card block stack',el('h2','row',icon('settings'),t('appearance')),box('wrap',label('lang',langChoice),label('theme',themeChoice)));
  container.append(connection,appearance);
- if(model.bound&&model.compact===false&&!model.supportsLimit){
+ if(model.bound&&inventoryMissing()){
+  container.append(box('card block stack',el('h2','row',icon('history'),t('history')),small(t('inventoryUnavailable'))))
+ }else if(model.bound&&model.compact===false&&!model.supportsLimit){
   container.append(box('card block stack',el('h2','row',icon('history'),t('history')),small(t('retention'))))
  }else if(model.bound){
   settings.limit??=String(model.limit??25);

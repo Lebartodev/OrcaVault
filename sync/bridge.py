@@ -50,6 +50,8 @@ def row_state(client, pid, queued, error, local, remote):
         return "error"
     if pid in client.pending:
         return "pending"
+    if client.h is None:
+        return "unverified"
     if local and remote:
         return "same" if same(local, remote) else "different"
     return "local" if local else "remote"
@@ -112,6 +114,7 @@ def view(c, generation):
     return dict(
         bound=True,
         online=c.online,
+        hasInventory=history is not None,
         vault=c.vault[:8],
         generation=generation,
         stamp=stamp,

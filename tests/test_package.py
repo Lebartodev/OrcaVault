@@ -200,6 +200,7 @@ class NativePackage(TestCase):
         for key in ("device", "prefs", "address"):
             self.assertEqual(after[key], before[key])
         self.assertEqual(after["queued"], 1)
+        self.assertFalse(after["hasInventory"])
         self.assertEqual(Store(root, self.vault).data["queue"], queue)
         self.assertFalse(self.server.posts)
 
@@ -208,6 +209,7 @@ class NativePackage(TestCase):
         updated.close()
         state = self.open("A").call("status")
         self.assertTrue(state["online"])
+        self.assertTrue(state["hasInventory"])
         self.assertFalse(state["queued"] or state["errors"])
         self.assertEqual({row["key"] for row in state["rows"] if row["pid"]}, {*ALL, D})
         revisions = [key for key in self.server.posts if not key.startswith("device_")]

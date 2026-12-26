@@ -6,7 +6,7 @@ const vm=require("node:vm");
 const read=file=>fs.readFileSync(path.join(__dirname,"..","ui",file),"utf8");
 
 class Element{
- constructor(tag){this.tag=tag;this.children=[];this.dataset={}}
+ constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.style={}}
  get firstChild(){return this.children[0]}
  setAttribute(){}
  append(...items){this.children.push(...items)}
@@ -203,6 +203,7 @@ respond(sent.pop(),empty);
 dialog.find("footer")[0].find("button")[1].onclick();
 assert.equal(sent.length,1);
 const confirmed=sent.pop();
+delete ctx.Date;
 assert.equal(confirmed.create,true);assert.equal(confirmed.auth,"jwt");
 assert.ok(!("secret" in confirmed),"Do not retain or resend a token after confirmation");
 console.log("Native bootstrap retry, credentials and timeouts OK");
@@ -222,3 +223,31 @@ assert.equal(sent.pop().action,"observe");
 run('model.conflicts={};model.reviews={p:{}}');
 assert.equal(run('canRestore({pid:"p",payload:{}})'),false);
 console.log("Restored limit, hidden tab observation and review guard OK");
+
+// Пока сервер не ответил в этом сеансе, ноль записей и пустая история не подтверждены.
+for(const language of ["ru","en"]){
+ ctx.language=language;
+ const labels=ctx.messages[language];
+ const draw=view=>{
+  main.replaceChildren();
+  run(view+'(document.getElementById("main"))');
+  return main.find().flatMap(n=>n.children).filter(v=>typeof v==="string")
+ };
+ run(`reset();lang=language;info={native:true,active:"A"};model={
+  bound:true,online:false,hasInventory:false,versions:{},devices:{},rows:[],trash:[],
+  address:"http://lab.local",vault:"one",queued:1,bytes:0,limit:25,supportsLimit:true
+ }`);
+ assert.ok(!draw("historyView").includes(labels.noVersions));
+ assert.ok(draw("historyView").includes(labels.historyUnavailable));
+ assert.ok(draw("overview").includes(labels.historyUnavailable));
+ assert.ok(!draw("overview").includes(labels.noVersions));
+ assert.ok(draw("trashView").includes(labels.inventoryUnavailable));
+ assert.ok(!draw("trashView").includes(labels.noTrash));
+ assert.ok(draw("settingsView").includes(labels.inventoryUnavailable));
+ run('model.hasInventory=true;model.online=true');
+ assert.ok(draw("historyView").includes(labels.noVersions));
+ assert.ok(draw("trashView").includes(labels.noTrash));
+ run('model.online=false;model.versions={p:[{pid:"p",op:"r",name:"OV Child",depth:1,device:"d",event:"save",at:1}]}');
+ assert.ok(draw("historyView").includes("OV Child · v1"));
+ console.log(language,"offline, empty and cached history OK");
+}

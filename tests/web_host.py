@@ -14,19 +14,20 @@ from scheduler import Scheduler
 
 from .fixtures import prepare
 from .sample import seed
-from .simulator import initialize
-from .stand import connection
+from .simulator import initialize, stand
+from .stand import VaultMoon
 from .test_ui import host
 
 
 def main():
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         work = Path(tmp).resolve()
-        moons = {}
+        moons, servers = {}, {}
         for slot in ("one", "two"):
             v = uuid4().hex
             initialize(work, v)
-            moons[slot] = stack.enter_context(connection(work, v, 0, "A"))
+            moon, servers[slot] = stack.enter_context(stand(work, v))
+            moons[slot] = VaultMoon(work, v, moon.port, "A")
         for name in "AB":
             prepare(work / name, moons["one"].vault, moons["one"].port)
             write(work / name / ".ov-stage-c", read(work / name / ".ov-stage-b"))
@@ -45,6 +46,10 @@ def main():
                         slot = req["slot"]
                         info.update(slot=slot, active="OV Alt" if slot == "two" else "OV Machine")
                         req["action"] = "connect"
+                    if req["action"] == "network_test":
+                        req["slot"] = info["slot"]
+                        servers[req["slot"]].offline = req["offline"]
+                        req["action"] = "connect" if req.get("restart") else "manual"
                     result = execute(router, req, info)
             except ValueError as ex:
                 result = dict(error=str(ex))
