@@ -1,5 +1,6 @@
 """Дополнение к снимку активного клиента. Сеть и диск остаются в исполнителе."""
 
+import csv
 import time
 
 from bridge import check_plan
@@ -85,9 +86,27 @@ def profile_catalog(state, host):
     return catalog | bases
 
 
-def view(c, generation, host):
-    state = engine_view(c, generation)
+def printer_limits(settings):
+    """Orca сериализует списки через ; и заключает имена с пробелами в кавычки."""
+    names = settings.get("compatible_printers") or []
+    if isinstance(names, str):
+        try:
+            names = next(csv.reader([names], delimiter=";", escapechar="\\", strict=True))
+        except csv.Error:
+            return set(), "checkInOrca"
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return set(), "checkInOrca"
+    targets = set(names) - {""}
+    if not targets and settings.get("compatible_printers_condition"):
+        return targets, "checkInOrca"
+    if settings.get("compatible_prints") or settings.get("compatible_prints_condition"):
+        return targets, "dependsOnPrint"
+    return targets, "compatible"
+
+
+def describe_profiles(state, host):
     by_key = profile_catalog(state, host)
+    limits = {}
     for k, row in by_key.items():
         kind = k.split("/")[0]
         left, right = row["local"], row["remote"]
@@ -104,10 +123,48 @@ def view(c, generation, host):
             ancestor = (parent["local"] if left else parent["remote"]) or {}
             base = {**ancestor, **base}
             name = ancestor.get("inherits")
+        if kind != "machine" and left and k not in state["dependencies"]:
+            limits[k] = printer_limits({**base, **host.get("criteria", {}).get(k, {}), **left})
         # Панель сравнивает только видимые поля и параметры, запрошенные у Host.
         base = {k: v for k, v in base.items() if k in payload or k in FIELDS[kind]}
         row["code"] = dict(local=list(commands(left)), remote=list(commands(right)))
         row["parent"] = base
+    # Ветка другого принтера содержит только ссылки на локальные строки, без данных хранилища.
+    state["previews"] = {}
+    for row in state["rows"]:
+        if row["availability"] == "otherPrinter":
+            machine = row["local"]
+            names = {machine["name"], machine.get("inherits")}
+            state["previews"][row["key"]] = {
+                k: status for k, (targets, status) in limits.items() if not targets or targets & names
+            }
+
+
+def local_view(root, host):
+    """Просмотр без подключения. Копии, очередь и история предыдущего принтера сюда не попадают."""
+    files, issues = scan(root, host["loaded"])
+    rows = [
+        dict(
+            key=k,
+            local=f["payload"],
+            remote=None,
+            error=None,
+            pid=None,
+            state="local",
+            missing=False,
+            plan=None,
+        )
+        for k, f in files.items()
+        if k not in issues
+    ]
+    state = dict(rows=rows, offers={}, errors={}, log=[])
+    describe_profiles(state, host)
+    return state
+
+
+def view(c, generation, host):
+    state = engine_view(c, generation)
+    describe_profiles(state, host)
     state.update(
         devices=c.moon.devices,
         device=c.device,
@@ -282,6 +339,8 @@ def execute(router, req, host):
         router.host(host)
         client = router.active
         if not client:
+            if host.get("accounts") and host.get("loaded"):
+                info.update(local_view(router.root, host))
             return dict(bound=False, **info)
         if action == "manual":
             client.cycle()

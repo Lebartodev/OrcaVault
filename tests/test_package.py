@@ -17,7 +17,7 @@ from package import build, bundle
 from presets import SYSTEM
 from store import Store
 
-from .fixtures import prepare
+from .fixtures import fixture, prepare
 from .simulator import initialize, stand
 from .test_engine import ALL, D, P
 
@@ -186,6 +186,56 @@ class NativePackage(TestCase):
         copies = {r["key"]: r for r in b.call("connect", mode="orca")["rows"]}
         self.assertEqual(copies[P]["state"], "remote")
         self.assertEqual(b.call("selection", keys=[P], detach={})["pending"], 2)
+
+    def test_other_printer_shows_shared_and_exclusive_profiles_without_switching(self):
+        root = self.home / "A/user/default"
+        alt = "OV Alt"
+        write(root / "machine/OV Alt.json", fixture("machine", alt, inherits="OV Machine"))
+        for kind, name in (("process", "Soft"), ("filament", "TPU")):
+            write(root / kind / f"{name}.json", fixture(kind, name, compatible_printers=[alt]))
+        write(root / "process/Other.json", fixture("process", "Other", compatible_printers=["Unrelated"]))
+        app = self.open("A")
+        for name in ("OV Child", "OV Parent", "OV Spare"):
+            app.bundle.prints.find_preset(name).is_compatible = True
+        app.bundle.prints.find_preset("Soft").is_compatible = False
+        app.bundle.filaments.find_preset("TPU").is_compatible = False
+        # Host возвращает и унаследованные значения в сериализованном виде.
+        app.bundle.prints.find_preset("OV Child").config_value = {
+            "compatible_printers": '"OV Machine";"Third; printer"',
+        }.get
+        app.bundle.filaments.find_preset("OV ABS").config_value = {
+            "compatible_printers": '"OV Machine"',
+            "compatible_prints": "Soft",
+        }.get
+        app.bundle.prints.find_preset("OV Spare").config_value = {
+            "compatible_printers_condition": "nozzle_diameter[0] == 0.4"
+        }.get
+        app.bundle.prints.find_preset("OV Parent").is_visible = False
+        state = app.call("status")
+        self.assertFalse(state["bound"])
+        expected = {
+            "process/OV Child": "compatible",
+            "process/OV Spare": "checkInOrca",
+            "process/Soft": "compatible",
+            "filament/TPU": "compatible",
+            "filament/OV ABS": "dependsOnPrint",
+        }
+        self.assertEqual(state["previews"], {"machine/OV Alt": expected})
+        self.assertFalse(self.server.posts)
+        connected = app.call("connect", mode="orca")
+        self.assertEqual(connected["previews"], state["previews"])
+        rows = {r["key"]: r for r in connected["rows"]}
+        self.assertEqual(rows["process/Soft"]["availability"], "incompatible")
+        self.assertEqual(app.active.name, "OV Machine")
+        before = list(self.server.posts)
+        app.active = app.bundle.printers.find_preset(alt)
+        switched = app.call("status")
+        self.assertFalse(switched["bound"])
+        self.assertEqual(switched["active"], alt)
+        self.assertEqual(set(switched["previews"]), {"machine/OV Machine"})
+        self.assertNotIn("filament/TPU", switched["previews"]["machine/OV Machine"])
+        self.assertFalse(any(row.get("remote") for row in switched["rows"]))
+        self.assertEqual(self.server.posts, before)
 
     def test_hidden_base_is_reviewable_only_as_a_dependency(self):
         a = self.open("A")

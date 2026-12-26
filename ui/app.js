@@ -224,7 +224,7 @@ function receive({requestId:id,...msg}){
   if(waiting.stamp===msg.stamp||!waiting.fields.confirmed)queueMicrotask(()=>send(waiting.action,waiting.fields));
   else toast(t('Данные изменились. Обновите список'))
  }
- if(switched||!msg.bound&&section!=='settings')section='overview';
+ if(switched||!msg.bound&&section!=='settings'&&!(section==='profiles'&&msg.rows))section='overview';
  if(request==='status'&&!switched&&before===JSON.stringify(msg))return;
  if(request==='connect'&&msg.online){settings=null;toast(t('connected'),false);section='overview'}
  if(request==='selection')draft.clear();
@@ -308,7 +308,7 @@ function render(){
   main.append(box('card empty',tile('warning','amber'),el('h2','',t(info.disabled==='cloudAccount'?'syncPaused':'setupFailed')),
    el('p','muted',translate(info.disabled)),btn('retry','sync',()=>send('hello'),'primary')));return
  }
- if(!model.bound&&section!=='settings'){
+ if(!model.bound&&section!=='settings'&&!(section==='profiles'&&model.rows)){
   if(info.native){main.append(title(section),nativeConnection());return}
   main.append(title(section),box('card empty',tile('connection','green'),el('h2','',t('start')),el('p','muted',t('startNote')),btn('connect','connection',()=>send('connect',{mode:'orca'}),'primary',!info.slot),btn('settings','settings',()=>go('settings'),'link')));return
  }
@@ -320,7 +320,7 @@ function profileFilters(library,state=''){
  resetGroups()
 }
 function resetGroups(){
- collapsed=new Set(pf.search||pf.type||pf.state?[]:['otherPrinters','vaultOnly'])
+ collapsed=new Set(pf.search||pf.type||pf.state?[]:['vaultOnly'])
 }
 function filtered(state,library=!!state){profileFilters(library,state);go('profiles')}
 const forActive=r=>r.availability==='activePrinter'||r.availability==='compatible';
@@ -392,31 +392,41 @@ function stage(r,checked){
  if(checked===!!r.pid)draft.delete(r.key);
  else draft.set(r.key,r.pid)
 }
+function printers(){
+ return [{id:'current',name:info.active},...Object.keys(model.previews||{}).map(id=>({id,name:nameOf(id)}))]
+}
+function printerBadge(id){
+ return id==='current'?tag('chosenInOrca','green','check'):tag('otherPrinter','neutral')
+}
 function profileGroups(){
- const query=pf.search.trim().toLowerCase();
- const rows=model.rows.filter(r=>(!pf.type||pf.type===kindOf(r.key))&&matchState(r,pf.state)&&
-  nameOf(r.key).toLowerCase().includes(query));
+ const query=pf.search.trim().toLowerCase(),matches=name=>name.toLowerCase().includes(query);
+ const candidates=model.rows.filter(r=>(!pf.type||pf.type===kindOf(r.key))&&matchState(r,pf.state));
+ const rows=candidates.filter(r=>matches(nameOf(r.key)));
  const groups=[];
- function add(id,icon,label,items,nested=false){
-  if(items.length)groups.push({id,icon,label,items,nested,folded:collapsed.has(id)})
+ function add(id,icon,label,items,printer=null,nested=false){
+  const preview=!model.bound||(printer!==null&&printer!=='current');
+  if(items.length)groups.push({id,icon,label,items,printer,nested,preview,folded:collapsed.has(id)})
  }
  if(pf.library){
   for(const kind of kinds)add(kind,kind,t(groupNames[kind]),rows.filter(r=>kindOf(r.key)===kind))
  }else{
-  const current=rows.filter(forActive);
-  add('current','machine',info.active,current);
-  if(!collapsed.has('current')){
+  for(const {id,name} of printers()){
+   const active=id==='current';
+   if(!active&&pf.state)continue;
+   const source=name&&matches(name)?candidates:rows;
+   const items=source.filter(active?forActive:r=>r.key===id||Object.hasOwn(model.previews[id],r.key));
+   add(id,'machine',name,items,id);
+   if(collapsed.has(id))continue;
    for(const kind of ['filament','process']){
-    add(kind,kind,t(groupNames[kind]),current.filter(r=>kindOf(r.key)===kind),true)
+    add(active?kind:kind+'/'+id,kind,t(groupNames[kind]),items.filter(r=>kindOf(r.key)===kind),id,true)
    }
   }
-  add('otherPrinters','machine',t('otherPrinters'),rows.filter(r=>r.availability==='otherPrinter'));
   add('vaultOnly','storage',t('vaultOnly'),rows.filter(r=>!r.local&&r.remote&&!r.missing))
  }
  return groups
 }
-const groupRows=g=>g.id==='current'?g.items.filter(r=>r.availability==='activePrinter'):g.items;
-const visibleProfiles=groups=>groups.flatMap(g=>g.folded?[]:groupRows(g));
+const groupRows=g=>g.printer&&!g.nested?g.items.filter(r=>kindOf(r.key)==='machine'):g.items;
+const visibleProfiles=groups=>groups.flatMap(g=>g.folded||g.preview?[]:groupRows(g));
 function profiles(main){
  const filterChange=()=>{resetGroups();opened=null;$('detail').hidden=true;grid()};
  const filter=(label,ops,k)=>select(label,[['',t(label)],...ops.map(o=>[o,t(o)])],pf[k],v=>{pf[k]=v;filterChange()});
@@ -425,15 +435,16 @@ function profiles(main){
  const views=box('segment views');
  for(const library of [false,true]){
   const active=pf.library===library;
-  const button=btn(library?'library':'forActive',library?'profiles':'machine',()=>filtered('',library),'flat'+(active?' chosen':''));
+  const button=btn(library?'library':'byPrinter',library?'profiles':'machine',()=>filtered('',library),'flat'+(active?' chosen':''));
   button.setAttribute('aria-pressed',String(active));views.append(button)
  }
  main.append(title('profiles',views),
   box('tools',search('search',pf.search,v=>{pf.search=v;filterChange()}),filter('allTypes',kinds,'type'),
-   filter('allStates',states,'state')),scope,sheet);
+   model.bound&&filter('allStates',states,'state')),scope,sheet);
  grid();if(opened)showDetail()
 }
 function selectionControls(rows){
+ if(!model.bound){$('scope').replaceChildren(small(t('localHint')));return}
  const editable=rows.filter(r=>!lockedRow(r));
  const changeAll=checked=>{
   if(busy&&request!=='status')return;
@@ -463,10 +474,15 @@ function grid(){
   const {id,icon,label,items,nested,folded}=group;
   const toggle=btn('','right',()=>{
    if(folded)collapsed.delete(id);else collapsed.add(id);
-   grid();$('profiles').querySelector('[data-group="'+id+'"]').focus({preventScroll:true})
+   grid();[...$('profiles').querySelectorAll('[data-group]')].find(b=>b.dataset.group===id)?.focus({preventScroll:true})
   },'flat');
   toggle.dataset.group=id;toggle.setAttribute('aria-expanded',String(!folded));
-  toggle.append(tile(icon,colors[icon]),txt(label,'groupTitle'),small(items.filter(marked).length+' / '+items.length));
+  const count=group.preview?items.length:items.filter(marked).length+' / '+items.length;
+  toggle.append(tile(icon,colors[icon]),txt(label,'groupTitle'),small(count));
+  if(group.printer&&!nested){
+   toggle.append(printerBadge(id));
+   if(group.preview)toggle.append(txt(t('previewOnly'),'push small'))
+  }
   const heading=tr(toggle);heading.className='heading'+(nested?' nested':'');heading.cells[0].colSpan=8;
   cells.push(heading);
   if(!folded)cells.push(...profileTree(group))
@@ -496,8 +512,37 @@ function profileTree(group){
  for(const row of rows)if(remaining.has(row.key))add(row,0);
  return result
 }
+function previewStatus(r,printer){
+ return model.previews?.[printer]?.[r.key]||r.availability
+}
+function openProfile(key,preview=null){
+ opened=key;detail={mode:'params',q:'',diff:false,preview};grid();showDetail()
+}
 function profileRow(r,depth,group){
-  const k=r.key,name=group.id==='current'?t('printerProfile'):nameOf(k);
+  const k=r.key,name=group.printer&&!group.nested?t('printerProfile'):nameOf(k);
+  const presence=exists=>txt(t(exists?'yes':'no'),exists?'present':'absent');
+  const availability=previewStatus(r,group.printer);
+  const available=txt(t(availability),['activePrinter','compatible'].includes(availability)?'present':'muted');
+  const title=box('name',group.id==='vaultOnly'&&icon(kindOf(k)),el('b','',name));
+  if(depth){
+   title.classList.add('child');
+   title.style.paddingLeft=Math.min(depth,3)*14+'px';
+   title.title=t('parent')+' · '+nameOf(parentKey(r))
+  }
+  if(group.preview){
+   const printer=group.printer||'library';
+   const row=tr(icon('view'),title,available,presence(true),null);
+   row.cells[4].colSpan=4;row.tabIndex=0;
+   row.dataset.preview=k;row.dataset.printer=printer;
+   row.classList.toggle('nested',group.nested);
+   row.classList.toggle('active',opened===k&&detail.preview===printer);
+   row.title=t(model.bound?'previewHint':'localHint');
+   row.onclick=()=>openProfile(k,printer);
+   row.onkeydown=e=>{
+    if(e.key==='Enter'||e.key===' '){e.preventDefault();openProfile(k,printer);focusRow(k,printer)}
+   };
+   return row
+  }
   const toggle=()=>{
    if(mark.disabled||busy&&request!=='status'){mark.checked=marked(r);return}
    stage(r,!marked(r));grid();focusRow(k)
@@ -506,30 +551,24 @@ function profileRow(r,depth,group){
   mark.onclick=e=>e.stopPropagation();
   const menu=tool('actions','more',e=>{e.stopPropagation();const b=e.currentTarget.getBoundingClientRect();menuFor(r,b.left,b.bottom,e.currentTarget)});
   menu.setAttribute('aria-haspopup','menu');
-  const dep=r.locked?txt('🔗','small dependency'):null;if(dep)dep.title=t('required');
-  const presence=exists=>txt(t(exists?'yes':'no'),exists?'present':'absent');
+  if(r.locked){
+   const dep=txt('🔗','small dependency');dep.title=t('required');title.prepend(dep)
+  }
+  title.append(menu);
   const remote=inventoryMissing()?txt('—','absent'):presence(r.remote);
   if(inventoryMissing())remote.title=t('unknown');
   const action=draft.has(k)?txt(t(r.pid?'toDetach':'toEnable'),r.pid?'removeMark small':'accent small'):null;
-  const available=txt(t(r.availability),['activePrinter','compatible'].includes(r.availability)?'present':'muted');
-  const title=box('name',group.id==='vaultOnly'&&icon(kindOf(k)),dep,el('b','',name),menu);
-  if(depth){
-   title.classList.add('child');
-   title.style.paddingLeft=Math.min(depth,3)*14+'px';
-   title.title=t('parent')+' · '+nameOf(parentKey(r))
-  }
   const row=tr(mark,box('',title,action),available,presence(r.local),remote,r.version?'v'+r.version:'—',shortDate(r.at),status(r));
   row.cells[6].title=iso(r.at);row.tabIndex=0;row.dataset.key=k;
   if(group.nested)row.classList.add('nested');
   row.classList.toggle('selected',draft.has(k));row.classList.toggle('removing',draft.has(k)&&!!r.pid);
-  row.classList.toggle('active',opened===k);
+  row.classList.toggle('active',opened===k&&!detail.preview);
   row.setAttribute('aria-selected',String(marked(r)));
-  const open=()=>{opened=k;detail={mode:'params',q:'',diff:false};grid();showDetail()};
-  row.onclick=e=>e.ctrlKey||e.metaKey?toggle():open();
+  row.onclick=e=>e.ctrlKey||e.metaKey?toggle():openProfile(k);
   row.oncontextmenu=e=>{e.preventDefault();menuFor(r,e.clientX,e.clientY,row)};
   row.onkeydown=e=>{
    if(e.target!==row)return;
-   if(e.key==='Enter'){e.preventDefault();open();focusRow(k)}
+   if(e.key==='Enter'){e.preventDefault();openProfile(k);focusRow(k)}
    if(e.key===' '){e.preventDefault();toggle()}
    if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){
     e.preventDefault();const p=row.getBoundingClientRect();menuFor(r,p.left+100,p.top,row)
@@ -537,7 +576,11 @@ function profileRow(r,depth,group){
   };
   return row
 }
-function focusRow(k){[...document.querySelectorAll('#profiles tr')].find(n=>n.dataset.key===k)?.focus({preventScroll:true})}
+function focusRow(k,preview){
+ const row=[...document.querySelectorAll('#profiles tr')].find(({dataset:d})=>
+  preview?d.preview===k&&d.printer===preview:d.key===k);
+ row?.focus({preventScroll:true})
+}
 function hideMenu(back=false){
  const popup=$('popup');popup.hidden=true;popup.replaceChildren();
  if(back&&focusBack?.isConnected)focusBack.focus()
@@ -549,7 +592,7 @@ function menuFor(row,x,y,trigger){
  };
  const id=row.history, revisions=model.versions[id]||[],prior=revisions.slice(1).find(r=>r.payload);
  const blockedRow=blocked()||['conflict','queued','error'].includes(row.state);
- item('inspect','view',()=>{opened=row.key;detail={mode:'params',q:'',diff:false};grid();showDetail()});
+ item('inspect','view',()=>openProfile(row.key));
  item('comparePC','compare',()=>comparePC(row),!row.local||!row.remote);
  item('upload','up',()=>direction(row,'upload'),blockedRow||!row.local);
  item('download','down',()=>direction(row,'download'),blockedRow||!row.remote||row.missing);
@@ -574,7 +617,7 @@ document.addEventListener('keydown',e=>{
   }
  }else if(e.key==='Escape'&&!$('dialog').open&&opened)closePanel()
 });
-function closePanel(){const old=opened;opened=null;$('detail').hidden=true;grid();focusRow(old)}
+function closePanel(){const old=opened;opened=null;$('detail').hidden=true;grid();focusRow(old,detail.preview)}
 const metaKeys=new Set(['name','inherits','from','version','print_settings_id','printer_settings_id','filament_settings_id']);
 function fields(data){return Object.keys(data||{}).filter(k=>!metaKeys.has(k))}
 const json=v=>JSON.stringify(v,null,2);
@@ -589,7 +632,13 @@ function fmt(k,v){
  return (Array.isArray(v)?v.join(', '):typeof v==='object'?json(v):String(v))+unit
 }
 function showDetail(){
- const panel=$('detail'),row=model.rows.find(r=>r.key===opened);if(!row){panel.hidden=true;return}
+ const panel=$('detail'),row=model.rows.find(r=>r.key===opened),preview=detail.preview;
+ const other=preview?.startsWith('machine/');
+ const branch=other&&model.previews?.[preview];
+ const removed=other&&(!branch||opened!==preview&&!Object.hasOwn(branch,opened));
+ if(!row||removed||(preview&&!row.local)){
+  opened=null;panel.hidden=true;return
+ }
  const data=row.local||row.remote||{},kind=kindOf(opened);
  panel.hidden=false;panel.setAttribute('aria-label',t('details'));
  const change=v=>{detail.mode=v;showDetail()};
@@ -613,6 +662,19 @@ function showDetail(){
   for(const [key,items] of Object.entries(groups))if(items.length)content.append(box('',box('category',t(key)),...items));
   if(!content.children.length)content.append(empty(diff?'noDiff':'noMatch','search'))
  }
+ panel.replaceChildren(box('stack',
+  box('split',small(t('readOnly')),tool('close','close',closePanel)),
+  box('row',tile(kind,colors[kind]),el('h2','',nameOf(row.key))),
+  preview?box('row',icon('machine'),txt(other?nameOf(preview):info.active,'break')):
+   box('wrap',status(row),(row.local||row.remote)&&small(t('source')+' · '+t(row.local?'pc':'printer'))),
+  !preview&&row.error&&box('notice',translate(row.error)),
+  kv('availability',t(previewStatus(row,preview))),kind!=='machine'&&small(t(other?'previewNote':'compatibilityNote')),
+  kv('parent',data.inherits||'—'),modes,search('paramSearch',detail.q,v=>{detail.q=v;values()}),
+  el('label','row small',check(t('diffOnly'),detail.diff,v=>{detail.diff=v;values()}),t('diffOnly')),content,
+  preview?small(t(model.bound?'previewHint':'localHint')):detailActions(row)));
+ values()
+}
+function detailActions(row){
  const tools=box('wrap');
  if(row.renameTarget)tools.append(renameButton(row));
  if(row.missing)tools.append(btn('keep',null,()=>removePlan([row],'keep'),'',blocked()),btn('drop',null,()=>removePlan([row],'drop'),'danger',blocked()));
@@ -620,15 +682,7 @@ function showDetail(){
  if(model.reviews?.[row.pid])tools.append(btn('review_code','compare',()=>reviewCode(row.pid),'primary',blocked()));
  if(row.history)tools.append(btn('history','history',()=>forProfile(row.history)));
  if(row.local&&row.remote)tools.append(btn('compare','compare',()=>comparePC(row)));
- panel.replaceChildren(box('stack',
-  box('split',small(t('readOnly')),tool('close','close',closePanel)),
-  box('row',tile(kind,colors[kind]),el('h2','',nameOf(row.key))),
-  box('wrap',status(row),(row.local||row.remote)&&small(t('source')+' · '+t(row.local?'pc':'printer'))),
-  row.error&&box('notice',translate(row.error)),
-  kv('availability',t(row.availability)),kind!=='machine'&&small(t('compatibilityNote')),
-  kv('parent',data.inherits||'—'),modes,search('paramSearch',detail.q,v=>{detail.q=v;values()}),
-  el('label','row small',check(t('diffOnly'),detail.diff,v=>{detail.diff=v;values()}),t('diffOnly')),content,tools));
- values()
+ return tools
 }
 function ask(heading,body,fn,danger=false){
  const dialog=$('dialog'),cancel=btn(fn?'cancel':'close',null,()=>dialog.close());
@@ -917,6 +971,20 @@ function legacyConnection(){
  const connect=btn('check','connection',()=>send('connect',{mode:settings.mode==='host'?'orca':'manual',address:addr.value.trim()}),'primary');
  return box('card block stack',el('h2','row',icon('connection'),t('connection')),box('wrap',label('mode',method),label('address',addr)),box('wrap',connect,small(t('onlyLocal'))))
 }
+function printerList(){
+ const list=box('card block stack printerList',el('h2','row',icon('machine'),t('machines')));
+ const all=printers();
+ for(const {id,name} of all){
+  const show=btn('',null,()=>{
+   profileFilters(false);
+   for(const printer of all)if(printer.id!==id)collapsed.add(printer.id);
+   go('profiles')
+  },'flat');
+  show.append(txt(name,'flex break'),printerBadge(id),icon('right'));list.append(show)
+ }
+ list.append(small(t('printerHint')));
+ return list
+}
 function settingsView(main){
  settings??={mode:info.slot?'host':'manual',address:model.address||info.addresses?.[info.slot]||''};
  const container=box('stack settings');
@@ -925,7 +993,9 @@ function settingsView(main){
  const langChoice=select('lang',[['auto',t('auto')],['ru',t('languageRu')],['en',t('languageEn')]],pref.lang,v=>change('lang',v));
  const themeChoice=picker('theme',['auto','light','dark'],pref.theme,v=>change('theme',v));
  const appearance=box('card block stack',el('h2','row',icon('settings'),t('appearance')),box('wrap',label('lang',langChoice),label('theme',themeChoice)));
- container.append(connection,appearance);
+ container.append(connection);
+ if(model.rows)container.append(printerList());
+ container.append(appearance);
  if(model.bound&&inventoryMissing()){
   container.append(box('card block stack',el('h2','row',icon('history'),t('history')),small(t('inventoryUnavailable'))))
  }else if(model.bound&&model.compact===false&&!model.supportsLimit){

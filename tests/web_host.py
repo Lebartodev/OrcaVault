@@ -36,6 +36,12 @@ def main():
         write(root / "user/default/machine/OV Alt.json", fixture("machine", "OV Alt", inherits="OV Machine"))
         router = Scheduler(root, moons)
         info = host(root)
+        extra = "process/OV Высокая детализация для тонкостенных деталей"
+        info["criteria"] = {
+            extra: {"compatible_printers": ["OV Alt"]},
+            "filament/OV ABS": {"compatible_printers": ["OV Alt"]},
+            "process/OV Spare": {"compatible_printers": ["OV Machine"]},
+        }
         info["compatible"] = {
             "process/OV Child": True,
             "process/OV Parent": True,
@@ -55,6 +61,7 @@ def main():
                         slot = req["slot"]
                         info.update(slot=slot, active="OV Alt" if slot == "two" else "OV Machine")
                         info["compatible"]["filament/OV ABS"] = slot == "two"
+                        info["compatible"][extra] = slot == "two"
                         req["action"] = "connect"
                     if req["action"] == "network_test":
                         req["slot"] = info["slot"]

@@ -61,7 +61,7 @@ def snapshot(addresses, *, native=False, startup=False):
     bundle = orca.host.preset_bundle()
     active = bundle.current_printer_preset()
     loaded, systems, values, bases = {}, [], {}, {}
-    compatible, hidden = {}, []
+    compatible, hidden, criteria = {}, [], {}
     # Orca вызывает on_load в потоке загрузчика. Plater и app_info доступны только в UI.
     dirty = False if startup else orca.host.plater().is_presets_dirty()
     accounts = set()
@@ -100,6 +100,19 @@ def snapshot(addresses, *, native=False, startup=False):
                 hidden.append(k)
             if kind != "machine" and isinstance(flag := getattr(preset, "is_compatible", None), bool):
                 compatible[k] = flag
+            if kind != "machine" and native:
+                # config_value учитывает наследование, в том числе от системного профиля.
+                fields = ["compatible_printers", "compatible_printers_condition"]
+                if kind == "filament":
+                    fields.extend(("compatible_prints", "compatible_prints_condition"))
+                criteria[k] = {}
+                for field in fields:
+                    try:
+                        value = preset.config_value(field)
+                    except Exception:
+                        continue
+                    if value is not None:
+                        criteria[k][field] = value
             if INSTALLED:
                 continue
             values[k] = preset.config_value(option)
@@ -110,6 +123,7 @@ def snapshot(addresses, *, native=False, startup=False):
     info = dict(
         loaded=loaded,
         compatible=compatible,
+        criteria=criteria,
         hidden=hidden,
         systems=systems,
         dirty=bool(dirty),

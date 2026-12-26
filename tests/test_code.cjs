@@ -76,6 +76,22 @@ for(const language of ["ru","en"]){
  console.log(language,"restart notice OK");
 }
 
+// Повторный показ одной локальной строки у двух принтеров не расширяет массовый выбор.
+vm.runInContext(`
+ reset();info={active:"A"};model={bound:true,rows:[
+  {key:"machine/A",availability:"activePrinter"},{key:"machine/B",availability:"otherPrinter"},
+  {key:"filament/PLA",availability:"compatible"},{key:"filament/TPU",availability:"incompatible"}
+ ],previews:{"machine/B":{"filament/PLA":"compatible","filament/TPU":"compatible"}}}
+`,ctx);
+const visibleKeys=()=>vm.runInContext("visibleProfiles(profileGroups()).map(r=>r.key).join(',')",ctx);
+assert.equal(visibleKeys(),"machine/A,filament/PLA");
+vm.runInContext('pf.search="TPU"',ctx);
+assert.equal(visibleKeys(),"");
+assert.equal(vm.runInContext("profileGroups().at(-1).items[0].key",ctx),"filament/TPU");
+vm.runInContext('pf.search="";model.bound=false',ctx);
+assert.equal(visibleKeys(),"");
+vm.runInContext("reset();section='overview';info={};model={bound:false}",ctx);
+
 // После отмены диалога WebView возвращает фокус на флажок синхронизации.
 const popup={hidden:true},renderView=ctx.render;
 ctx.document.getElementById=id=>id==="popup"?popup:dialog;

@@ -119,7 +119,11 @@ tbody tr:last-child td{border-bottom:0}
 #profiles .heading button{justify-content:flex-start;padding:7px 14px 7px calc(14px + var(--indent));min-width:100%;gap:10px}
 #profiles .heading.nested td:first-child{background:var(--card)}
 #profiles .heading button[data-group=current]{background:var(--tint);color:var(--accent);padding-block:10px}
-#profiles [data-group=current] .groupTitle{font-size:15px}
+#profiles .heading:not(.nested) .groupTitle{font-size:15px}
+#profiles .heading .badge,.printerList .badge{flex:none}
+#profiles [data-preview] td:first-child{color:var(--muted)}
+.printerList button{padding:9px 10px;text-align:left;background:var(--soft);color:var(--ink)}
+.printerList button:hover:enabled{background:var(--hover)}
 #profiles .heading small{white-space:nowrap}
 #profiles .heading .groupTitle{text-align:left;overflow-wrap:anywhere}
 #profiles .heading button[aria-expanded=true]>.icon{transform:rotate(90deg)}
