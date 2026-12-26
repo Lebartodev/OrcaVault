@@ -39,6 +39,24 @@ async function run(){
   };
   await p.setContent(html);
   await loc('.dash').waitFor();
+  // Встроенная страница может получить светлые стили Orca поверх своей тёмной темы.
+  await p.addStyleTag({content:`
+   h1,h2,h3,th{color:#333}
+   th,td{border-bottom-color:#eee}
+   button{background:#009688;color:white}
+  `});
+  const checkPalette=async(selector,property,token)=>{
+   const mismatch=await loc(selector).evaluateAll((nodes,{property,token})=>{
+    if(!nodes.length)return 'missing';
+    const ref=document.createElement('span');
+    ref.style.color='var(--'+token+')';
+    document.body.append(ref);
+    const expected=getComputedStyle(ref).color;
+    ref.remove();
+    return nodes.map(n=>getComputedStyle(n)[property]).filter(color=>color!==expected)
+   },{property,token});
+   assert.deepEqual(mismatch,[],selector+' '+property+' should use --'+token)
+  };
   assert.equal(await loc('#nav button').count(),6);
   assert.equal(await loc('[data-block]').count(),7);
   assert.equal(await loc('.recent .item').count(),5);
@@ -113,6 +131,8 @@ async function run(){
   await nav('Настройки');
   await loc('select[aria-label="Тема"]').selectOption('dark');await idle();
   assert.equal(await loc('html').getAttribute('data-theme'),'dark');
+  await checkPalette('#main h1','color','ink');
+  await checkPalette('#main h2','color','ink');
   await loc('select[aria-label="Язык"]').selectOption('en');await idle();
   await nav('History');
   const history=loc('#main select').first();
@@ -126,8 +146,17 @@ async function run(){
   await loc('#main tbody input').nth(0).click();await loc('#main tbody input').nth(2).click();
   await loc('#main .title button').click();
   for(const k of ['added','removed','changed'])assert(await loc('[data-change='+k+']').count()>0);
+  await checkPalette('#dialog h2','color','ink');
+  await checkPalette('#dialog th','color','muted');
   await shot('05-compare-en-dark');await p.keyboard.press('Escape');
-  await nav('Profiles');await loc('[data-key="filament/OV ABS"] .name b').click();
+  await nav('Profiles');
+  await checkPalette('#profiles th','color','muted');
+  await checkPalette('#profiles tbody tr:first-child td','borderBottomColor','line');
+  await click('Select all');
+  await checkPalette('#scope button.push','color','ink');
+  await checkPalette('#scope button.danger','backgroundColor','card');
+  await click('Clear selection');
+  await loc('[data-key="filament/OV ABS"] .name b').click();
   await click('JSON','#detail');await shot('06-json-en-dark');
   await nav('Settings');await loc('select[aria-label="Language"]').selectOption('auto');await idle();
   await loc('select[aria-label="Versions per profile"]').selectOption("50");

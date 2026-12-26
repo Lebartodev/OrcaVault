@@ -564,7 +564,9 @@ function settingsView(main){
 window.addEventListener('load',()=>{
  orca.onMessage(receive);send('hello');
  setInterval(()=>{
-  if(!busy&&!document.hidden&&!$('dialog').open&&$('popup').hidden&&!['INPUT','SELECT'].includes(document.activeElement.tagName))send('status')
+  const focus=document.activeElement;
+  const editing=focus?.tagName==='SELECT'||(focus?.tagName==='INPUT'&&focus.type!=='checkbox');
+  if(!busy&&!document.hidden&&!$('dialog').open&&$('popup').hidden&&!editing)send('status')
  },4000);
  setInterval(()=>{if(pref.theme==='auto')document.documentElement.dataset.theme=autoTheme()},1200)
 });

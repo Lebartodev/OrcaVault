@@ -158,11 +158,16 @@ dialog>section{overflow:auto;padding:18px 20px}
 }
 /* Оставляем собственную палитру и при наличии стилей внедрённого WebView. */
 html[data-theme] body,html[data-theme] #workspace{background:var(--bg);color:var(--ink)}
-html[data-theme] :is(button:not([class]),button[class=""],input[type=text],select){
+html[data-theme] :is(h1,h2,h3){color:var(--ink)}
+html[data-theme] th{color:var(--muted)}
+html[data-theme] :is(th,td){border-bottom-color:var(--line)}
+html[data-theme] :is(button:not([class]),button[class=""],button.push,input[type=text],select){
  background:var(--card);color:var(--ink);border:1px solid var(--line)
 }
+html[data-theme] button.danger:not(.flat){background:var(--card);border-color:var(--line)}
+html[data-theme] button.danger:not(.flat):enabled:hover{background:var(--rose)}
 html[data-theme] input[type=search]{background:transparent;color:var(--ink)}
-html[data-theme] :is(button[class=""],button:not([class])):enabled:hover{background:var(--hover)}
+html[data-theme] :is(button[class=""],button:not([class]),button.push):enabled:hover{background:var(--hover)}
 @media(max-width:930px){
  #detail{position:fixed;top:64px;bottom:0;right:0;width:min(390px,85vw);z-index:5;box-shadow:var(--shadow)}
  #head small{display:none}#head{gap:7px}#head .primary{padding:6px 9px}

@@ -18,12 +18,14 @@ class Element{
  set innerHTML(_){assert.fail("Unexpected HTML parsing")}
 }
 const dialog=new Element("dialog"),sent=[];
+let onLoad,refresh;
 const ctx=vm.createContext({
- window:{addEventListener(){}},
+ window:{addEventListener(name,fn){if(name==="load")onLoad=fn}},
  document:{getElementById:()=>dialog,createElement:t=>new Element(t),createElementNS:(_,t)=>new Element(t),
            addEventListener(){},querySelectorAll:()=>[]},
  messages:{ru:JSON.parse(read("locales/ru.json")),en:JSON.parse(read("locales/en.json"))},
- setInterval(){},setTimeout(){},orca:{postMessage:msg=>sent.push(msg)}
+ setInterval(fn,ms){if(ms===4000)refresh=fn},setTimeout(){},
+ orca:{onMessage(){},postMessage:msg=>sent.push(msg)}
 });
 vm.runInContext(read("app.js"),ctx);
 for(const language of ["ru","en"]){
@@ -45,3 +47,25 @@ for(const language of ["ru","en"]){
  assert.deepEqual({...sent.pop()},{action:"review_code",pid:"p",token:"proof",confirmed:true,generation:7,stamp:"seen"});
  console.log(language,"text, cancel, confirm OK");
 }
+
+// После отмены диалога WebView возвращает фокус на флажок синхронизации.
+const popup={hidden:true};
+ctx.document.getElementById=id=>id==="popup"?popup:dialog;
+dialog.close();
+vm.runInContext("busy=false",ctx);
+onLoad();
+assert.equal(sent.pop().action,"hello");
+vm.runInContext("busy=false",ctx);
+for(const [tagName,type] of [["INPUT","search"],["INPUT","text"],["SELECT","select-one"]]){
+ ctx.document.activeElement={tagName,type};
+ refresh();
+ assert.equal(sent.length,0);
+}
+ctx.document.activeElement={tagName:"INPUT",type:"checkbox"};
+dialog.showModal();
+refresh();
+assert.equal(sent.length,0);
+dialog.close();
+refresh();
+assert.equal(sent.pop()?.action,"status","Checkbox focus must not suppress the next Host snapshot");
+console.log("Host refresh after checkbox cancel OK");
