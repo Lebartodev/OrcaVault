@@ -416,7 +416,7 @@ function scopeLabel(count){
 function plan(rows,dir=null,mass=false){
  const keys=rows.map(r=>r.key),choices={},body=box('stack'),counter=box(''),entries=box('stack');
  if(mass)body.append(scopeLabel(rows.length));
- body.append(counter,entries,small(t('restart')));
+ body.append(counter,entries);
  function build(){
   let up=0,down=0,unresolved=false,overwrite=false;
   entries.replaceChildren();const seen=new Set();
@@ -446,6 +446,7 @@ function plan(rows,dir=null,mass=false){
    if(action)line.firstChild.append(txt(t(action),'push small muted'));entries.append(line)
   }
   rows.forEach(add);
+  if(down)entries.append(small(t('restart')));
   counter.replaceChildren(summary(up,down,0));if(overwrite)counter.append(box('notice',t('overwrite')));
   ok.disabled=unresolved
  }

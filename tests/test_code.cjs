@@ -7,6 +7,7 @@ const read=file=>fs.readFileSync(path.join(__dirname,"..","ui",file),"utf8");
 
 class Element{
  constructor(tag){this.tag=tag;this.children=[]}
+ get firstChild(){return this.children[0]}
  setAttribute(){}
  append(...items){this.children.push(...items)}
  replaceChildren(...items){this.children=items}
@@ -46,6 +47,22 @@ for(const language of ["ru","en"]){
  dialog.find("footer")[0].find("button")[1].onclick();
  assert.deepEqual({...sent.pop()},{action:"review_code",pid:"p",token:"proof",confirmed:true,generation:7,stamp:"seen"});
  console.log(language,"text, cancel, confirm OK");
+
+ const local={key:"process/Child",local:{inherits:"Parent"}};
+ const parent={key:"process/Parent",remote:{wall_loops:"5"}};
+ function checkPlan(rows,restart){
+  ctx.rows=rows;
+  vm.runInContext("busy=false;model.rows=rows;plan([rows[0]])",ctx);
+  const note=ctx.messages[language].installed_restart;
+  assert.equal(dialog.find("small").some(n=>n.children[0]===note),restart,
+   "Restart instructions require a download, including a parent");
+  dialog.close();
+ }
+ checkPlan([local],false);
+ checkPlan([parent],true);
+ checkPlan([local,parent],true);
+ assert.equal(sent.length,0);
+ console.log(language,"restart notice OK");
 }
 
 // После отмены диалога WebView возвращает фокус на флажок синхронизации.
