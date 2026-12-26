@@ -404,3 +404,23 @@ for(const language of ["ru","en"]){
  assert.equal(status(),"");
  console.log(language,"sync progress, restart check, stale replies and offline status OK");
 }
+
+for(const language of ["ru","en"]){
+ ctx.language=language;
+ run('reset();busy=false;lang=language;info={native:true,active:"A"};model={bound:true,address:"http://lab.local"}');
+ run('ask("Old","profile",()=>approve("enable",{keys:["process/Old"]}))');
+ ctx.receive({error:"cloudAccount"});
+ assert.equal(dialog.open,false);
+ assert.equal(run("model.bound"),false);
+ assert.ok(!run('JSON.stringify({info,model})').includes('lab.local'));
+ assert.ok(main.find("p").some(n=>n.children[0]?.includes("Orca Cloud")));
+ main.find("button")[0].onclick();
+ assert.equal(sent.pop().action,"hello");
+ ctx.receive(hello);
+ respond(sent.pop(),ready);
+ run('send("status")');
+ respond(sent.pop(),{error:"cloudAccount"});
+ assert.equal(main.find("input").length,0);
+ assert.equal(sent.length,0);
+ console.log(language,"lost cloud session, cleared UI and retry OK");
+}

@@ -13,6 +13,8 @@
   "syncRunning": "Sync in progress. Wait for it to finish before closing Orca.",
   "native_timeout": "OrcaVault took too long to respond. Check the connection and try again.",
   "setupFailed": "OrcaVault could not start",
+  "syncPaused": "Sync paused",
+  "cloudAccount": "Sign in to the original Orca Cloud account and select Retry. Use a separate OrcaSlicer configuration for a different account.",
   "networkPermission": "Orca blocked network access. Check the host in the permission dialog. After choosing Yes, click Retry.",
   "permissionSync": "Orca blocked network access. Check the host in the permission dialog. After choosing Yes, click Sync now.",
   "nearCapacity": "At least 80% of the write limit is in use. Check the version limit and cleanup in Settings.",

@@ -181,12 +181,20 @@ function send(action,fields={}){
  orca.postMessage({action,generation:model.generation??0,stamp:model.stamp??'',...fields,...id})
 }
 function receive({requestId:id,...msg}){
- if(info.native&&(!busy||id!==(request==='hello'?undefined:requestId)))return;
+ const lost=info.native&&msg.error==='cloudAccount';
+ const expected=busy&&id===(request==='hello'?undefined:requestId);
+ if(info.native&&!expected&&!(lost&&id===undefined))return;
  clearTimeout(timeout);clearInterval(poll);busy=false;syncFinished(msg);
  const waiting=deferred;deferred=null;
  const target=connecting;connecting=null;
  document.querySelectorAll('[data-sync]').forEach(n=>n.disabled=!model.bound);
  document.querySelectorAll('[data-connect]').forEach(n=>n.disabled=false);
+ if(lost){
+  $('dialog').close();$('dialog').replaceChildren();hideMenu();focusBack=null;
+  $('feedback').hidden=true;$('feedback').replaceChildren();$('detail').replaceChildren();
+  info={native:true,installed:true,language:info.language,disabled:msg.error};
+  reset();model={bound:false};section='overview';render();return
+ }
  if(msg.error){
   if(info.native&&request==='connect'&&settings){
    settings.error=/HTTP (401|403)$/.test(msg.error)?'authDenied':msg.error;
@@ -272,7 +280,7 @@ function render(){
  }
  const main=$('main');main.replaceChildren();$('detail').hidden=true;
  if(info.disabled){
-  main.append(box('card empty',tile('warning','amber'),el('h2','',t('setupFailed')),
+  main.append(box('card empty',tile('warning','amber'),el('h2','',t(info.disabled==='cloudAccount'?'syncPaused':'setupFailed')),
    el('p','muted',translate(info.disabled)),btn('retry','sync',()=>send('hello'),'primary')));return
  }
  if(!model.bound&&section!=='settings'){

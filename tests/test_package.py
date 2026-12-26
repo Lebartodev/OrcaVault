@@ -69,7 +69,7 @@ class Pages:
             LifecycleEvent=SimpleNamespace(PresetSaved=self.saved, PresetSelected=SimpleNamespace()),
             host=SimpleNamespace(
                 ui=self.ui,
-                plugin=SimpleNamespace(storage=lambda: str(self.storage)),
+                plugin=SimpleNamespace(storage=self.plugin_storage),
                 preset_bundle=self.preset_bundle,
                 plater=lambda: SimpleNamespace(is_presets_dirty=lambda: self.dirty),
                 app_info=lambda: {"language": "en"},
@@ -82,6 +82,11 @@ class Pages:
         self.page = registry[0]()
         self.page.post_message = self.replies.append
         self.page.on_load()
+
+    def plugin_storage(self):
+        if self.storage is None:
+            raise RuntimeError("Cloud plugin storage is unavailable without a logged-in user")
+        return str(self.storage)
 
     def preset_bundle(self):
         if self.exiting:
@@ -216,11 +221,30 @@ class NativePackage(TestCase):
         app = self.open("A", account="12345", storage="_subscribed/12345/plugin-1")
         self.assertNotIn("disabled", app.call("hello"))
         self.assertTrue(app.call("connect", mode="orca")["online"])
+        app.page.on_message(dict(action="status", requestId=77))
         app.storage = app.storage.parents[1] / "54321/plugin-1"
         app.storage.mkdir(parents=True)
-        self.assertIn("error", app.call("status"))
-        self.assertIn("disabled", app.call("hello"))
+        end = time.monotonic() + 3
+        while app.replies[-1].get("requestId") != 77 and time.monotonic() < end:
+            app.page.on_message(dict(action="poll"))
+            time.sleep(0.005)
+        self.assertEqual(app.replies[-1], {"requestId": 77, "error": "cloudAccount"})
+        self.assertEqual(app.call("status")["error"], "cloudAccount")
+        self.assertEqual(app.call("hello")["disabled"], "cloudAccount")
         self.assertEqual(read(self.home / "A/.orcavault/installation.json")["account"], "12345")
+
+    def test_cloud_logout_hides_results_until_original_account_returns(self):
+        folder = self.home / "A/user/default"
+        folder.rename(folder.with_name("12345"))
+        app = self.open("A", account="12345", storage="_subscribed/12345/plugin-1")
+        self.assertTrue(app.call("connect", mode="orca")["online"])
+        original, app.storage = app.storage, None
+        app.page.on_message({"action": "observe"})
+        self.assertEqual(app.replies[-1], {"error": "cloudAccount"})
+        self.assertEqual(app.call("hello")["disabled"], "cloudAccount")
+        app.storage = original
+        self.assertNotIn("disabled", app.call("hello"))
+        self.assertTrue(app.call("status")["online"])
 
     def test_restart_notification_once_on_main_thread_and_only_for_downloads(self):
         a = self.enroll("A")

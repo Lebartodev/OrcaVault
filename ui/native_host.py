@@ -22,6 +22,7 @@ PAGE = "__PAGE__"
 VERSION = "__VERSION__"
 THREAD_ERROR = "Разрешите фоновый поток OrcaVault в менеджере плагинов"
 HOST_TIMEOUT = 15
+CLOUD_ACCOUNT = "cloudAccount"
 
 
 def printer_address(raw):
@@ -114,11 +115,14 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
         self.observed = None
         if self.worker:
             self.worker.invalidate()
-        return (
-            str(exc)
-            if str(exc) in (ACCOUNT_ERROR, LEGACY_ERROR, WORKER_ERROR, THREAD_ERROR)
-            else STATE_ERROR
-        )
+        message = str(exc)
+        if message.startswith("Cloud plugin storage is unavailable"):
+            return CLOUD_ACCOUNT
+        if message == ACCOUNT_ERROR and self.worker and self.worker.cloud_account:
+            return CLOUD_ACCOUNT
+        if message in (ACCOUNT_ERROR, LEGACY_ERROR, WORKER_ERROR, THREAD_ERROR):
+            return message
+        return STATE_ERROR
 
     def _event(self, event, name, mode):
         if event != "Observe":
@@ -127,7 +131,7 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
             host = self._capture()
             self.worker.submit(dict(event=(uuid4().hex, event, name, mode)), host)
         except Exception as exc:
-            self._failure(exc)
+            return self._failure(exc)
 
     def on_lifecycle_event(self, event, ctx):
         if event in (orca.LifecycleEvent.PresetSaved, orca.LifecycleEvent.PresetSelected):
@@ -177,8 +181,9 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
     def on_message(self, request):
         action = request.get("action")
         if action == "observe":
-            # Не посылаем ответ, чтобы не закрыть форму ввода или подтверждение.
-            self._event("Observe", "", "")
+            # Только потеря аккаунта должна прервать открытую форму или подтверждение.
+            if self._event("Observe", "", "") == CLOUD_ACCOUNT:
+                self.post_message(dict(error=CLOUD_ACCOUNT))
             return
         if action == "poll":
             self._poll()

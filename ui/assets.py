@@ -8,7 +8,7 @@ from presets import FIELDS, SYSTEM
 
 HERE = Path(__file__).resolve().parent
 PLUGIN = "orca_plugins/orcavault"
-VERSION = "1.0.0-rc.7"
+VERSION = "1.0.0-rc.8"
 
 
 def page():
