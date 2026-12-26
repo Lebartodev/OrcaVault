@@ -113,7 +113,7 @@ for(const language of ["ru","en"]){
      'model={bound:false,detected:info.detected};settings=null');
  assert.equal(run("t('restart')"),ctx.messages[language].native_restart);
  const card=run("nativeConnection()");
- assert.equal(card.find("input")[0].readOnly,true);
+ assert.ok(!card.find("input")[0].readOnly);
  card.find("button")[0].onclick();
  const req=sent.pop();
  assert.equal(req.mode,"orca");assert.equal(req.address,"http://lab.local");
@@ -160,6 +160,23 @@ for(const language of ["ru","en"]){
  sent.length=0;
  console.log(language,"native connection, consent and stale reply OK");
 }
+
+run('busy=false;info={native:true,installed:true,active:"A",detected:"http://lab.local"};'+
+    'model={bound:false,detected:info.detected};settings=null');
+const custom=run("nativeConnection()"), editAddress=custom.find("input")[0];
+editAddress.value="192.0.2.1:7125";
+editAddress.oninput();
+custom.find("button")[0].onclick();
+const override=sent.pop();
+assert.equal(override.mode,"manual");
+assert.equal(override.detected,"http://lab.local");
+assert.equal(override.address,"http://192.0.2.1:7125");
+respond(override,{error:"networkPermission"});
+respond(sent.pop(),{bound:false,active:"A",detected:"http://lab.local"});
+assert.equal(run("nativeConnection()").find("input")[0].value,override.address);
+run("settings=null;model.address='http://192.0.2.1:7125'");
+assert.equal(run("nativeConnection()").find("input")[0].value,override.address);
+console.log("Manual Moonraker override, retry and saved endpoint OK");
 
 const main=new Element("main"),elements={main,popup,dialog,feedback};
 ctx.document.getElementById=id=>elements[id]??=new Element(id);

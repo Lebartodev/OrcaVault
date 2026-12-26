@@ -1,6 +1,7 @@
 """Подключение и синхронизация в одном фоновом исполнителе, без объектов Host."""
 
 import time
+from contextlib import nullcontext
 
 from files import checked, read, write
 from presenter import ConnectedMoon, execute
@@ -91,11 +92,7 @@ class NativeService:
         invalid = host.get("mismatch") or router.changed()
         known = router.known.get(name)
         saved = self.bindings.get(known)
-        if (
-            invalid
-            or not saved
-            or not (address == saved["address"] or (address == "" and name in router.manual))
-        ):
+        if invalid or not saved or address != router.manual.get(name, saved["address"]):
             known = None
         if router.active and (router.slot != known or router.printer != name):
             router.select(None, None)
@@ -109,7 +106,7 @@ class NativeService:
             require(RemoteMoon(address).address == address, NATIVE_ADDRESS)
         return known
 
-    def _connect(self, req, host):
+    def _connect(self, req, host, known):
         previous, self.confirmation = self.confirmation, None
         router = self.router
         name, detected = host["active"], host["address"]
@@ -117,30 +114,55 @@ class NativeService:
         mode, auth = req.get("mode", "orca"), req.get("auth", "trusted")
         address = req.get("address") or (detected if auth == "trusted" else "")
         address = RemoteMoon(address).address
-        require(
-            (mode == "orca" and detected == address) or (mode == "manual" and not detected),
-            NATIVE_ADDRESS,
-        )
+        if mode == "manual":
+            require(address != detected and req.get("detected", "") == detected, NATIVE_ADDRESS)
+            require(not detected or req.get("active") == name, NATIVE_ADDRESS)
+        else:
+            require(mode == "orca" and detected == address, NATIVE_ADDRESS)
         identity = (name, detected, address, mode, auth)
         pinned = next((v for v, b in self.bindings.items() if b["address"] == address), None)
+        if req.get("previous") is not None or (known and known != pinned):
+            # Изменение адреса сохраняет привязку к UUID. Не создаём другую БД вместо прежней.
+            require(
+                known
+                and not pinned
+                and req.get("previous") == self.bindings[known]["address"]
+                and req.get("active") == name
+                and req.get("detected") == detected
+                and list(router.known.values()).count(known) == 1,
+                NATIVE_VAULT,
+            )
+            pinned = known
         if req.get("create"):
             require(
                 req["create"] is True and previous and previous[0] == identity and not pinned,
                 NATIVE_CREATE,
             )
             moon = previous[2]
-            vault = moon.initialize(confirmed=True)
-            moon.put_limit(25, cleanup=True)
         else:
             moon = _NativeMoon(
                 address, pinned, self.device, router.changed, auth=auth, secret=req.get("secret") or None
             )
-            vault = moon.discover()
-            if vault is None:
-                require(not router.changed(), NATIVE_CHANGED)
-                self.confirmation = identity, time.monotonic() + 60, moon
-                return dict(createRequired=True, address=address, active=name, detected=detected, auth=auth)
-            require(vault not in self.bindings or vault == pinned, NATIVE_VAULT)
+        with moon.session():
+            if req.get("create"):
+                vault = moon.initialize(confirmed=True)
+                moon.put_limit(25, cleanup=True)
+            else:
+                try:
+                    vault = moon.discover()
+                except MissingItem:
+                    raise ValueError(NATIVE_VAULT) from None
+                if vault is None:
+                    require(not router.changed(), NATIVE_CHANGED)
+                    self.confirmation = identity, time.monotonic() + 60, moon
+                    return dict(
+                        createRequired=True, address=address, active=name, detected=detected, auth=auth
+                    )
+                require(vault not in self.bindings or vault == pinned, NATIVE_VAULT)
+            return self._bind(moon, vault, host, mode, auth)
+
+    def _bind(self, moon, vault, host, mode, auth):
+        router, address = self.router, moon.address
         require(not router.changed(), NATIVE_CHANGED)
         updated = {**self.bindings, vault: dict(address=address, auth=auth)}
         if updated != self.bindings:
@@ -151,10 +173,14 @@ class NativeService:
             return execute(
                 router,
                 dict(action="connect", mode=mode, slot=vault),
-                dict(host, slot=vault if detected else None),
+                dict(host, slot=vault if host["address"] else None),
             )
         finally:
             moon.initial = None
+
+    def _session(self, vault):
+        moon = self.router.moons.get(vault)
+        return moon.session() if moon else nullcontext()
 
     def _resume(self, host, vault):
         router = self.router
@@ -167,7 +193,7 @@ class NativeService:
     def handle(self, req, host):
         vault = self._route(host)
         if req["action"] == "connect":
-            result = self._connect(req, host)
+            result = self._connect(req, host, vault)
             if result.get("createRequired"):
                 return result
             vault = self.router.slot
@@ -176,9 +202,10 @@ class NativeService:
             self.confirmation = None
             if req["action"] == "manual" and vault in self.router.moons:
                 self.router.moons[vault].permission_pending = False
-            self._resume(host, vault)
-            slot = vault if host["address"] and self.router.active else None
-            result = execute(self.router, req, dict(host, slot=slot))
+            with self._session(vault):
+                self._resume(host, vault)
+                slot = vault if host["address"] and self.router.active else None
+                result = execute(self.router, req, dict(host, slot=slot))
         binding = self.bindings.get(vault, {})
         result.update(
             detected="" if host.get("mismatch") else host["address"],
@@ -190,17 +217,19 @@ class NativeService:
 
     def event(self, event_id, event, name, mode, host):
         vault = self._route(host)
-        self._resume(host, vault)
-        client = self.router.active
-        if client and client.current():
-            if event == "PresetSaved":
-                client.host(host["systems"], host["dirty"], host["loaded"])
-                key("machine", name)
-                self.router.event(event_id, event, name, mode)
-            else:
-                self.router.host(dict(host, slot=vault))
+        with self._session(vault):
+            self._resume(host, vault)
+            client = self.router.active
+            if client and client.current():
+                if event == "PresetSaved":
+                    client.host(host["systems"], host["dirty"], host["loaded"])
+                    key("machine", name)
+                    self.router.event(event_id, event, name, mode)
+                else:
+                    self.router.host(dict(host, slot=vault))
 
     def tick(self):
         if self.confirmation and (self.router.changed() or time.monotonic() >= self.confirmation[1]):
             self.confirmation = None
-        self.router.tick()
+        with self._session(self.router.slot):
+            self.router.tick()

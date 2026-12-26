@@ -150,7 +150,7 @@ def connect(router, req, host):
     )
     if not isinstance(router.moons[slot], RemoteMoon):
         require(set(SYSTEM).issubset(host["systems"]), "Не подтверждены системные базы стенда")
-    router.select(slot, host["active"], mode=mode)
+    router.select(slot, host["active"], mode=mode, detected=host.get("address", ""))
     client = router.active
     client.host(host["systems"], host["dirty"], host["loaded"])
     router.host(host)

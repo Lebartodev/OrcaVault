@@ -13,16 +13,19 @@ class Scheduler:
         self.changed = changed
         self.generation, self.active = 0, None
         self.printer, self.slot, self.known = None, None, {}
-        self.manual = set()
+        self.manual = {}
         self.path = root / "route.json"
         if self.path.is_file():
             last = read(self.path)
             self.known = last.get("known", {})
-            self.manual = set(last.get("manual", []))
+            manual = last.get("manual", {})
+            # До RC9 вручную указывали адрес только для профилей с пустым print_host.
+            self.manual = dict.fromkeys(manual, "") if isinstance(manual, list) else manual
+            require(isinstance(self.manual, dict), "Проверьте сохранённые подключения")
             if restore:
                 self.select(last["slot"], last["printer"])
 
-    def select(self, slot, printer, *, mode=None):
+    def select(self, slot, printer, *, mode=None, detected=""):
         if printer is not None:
             key("machine", printer)
         self.generation += 1
@@ -40,10 +43,10 @@ class Scheduler:
             if printer and printer != "(system)":
                 self.known[printer] = slot
             if mode == "manual":
-                self.manual.add(printer)
+                self.manual[printer] = detected
             elif mode is not None:
-                self.manual.discard(printer)
-        write(self.path, dict(slot=slot, printer=printer, known=self.known, manual=sorted(self.manual)))
+                self.manual.pop(printer, None)
+        write(self.path, dict(slot=slot, printer=printer, known=self.known, manual=self.manual))
 
     def event(self, event_id, event, name, mode):
         if event == "PresetSelected" and mode in ("printer", "machine") and name != self.printer:

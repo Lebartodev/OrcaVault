@@ -15,7 +15,7 @@ from presets import SYSTEM
 from transport import MAX_INVENTORY_WRITE, Offline, RemoteMoon
 
 from .fixtures import prepare
-from .simulator import initialize, stand
+from .simulator import Handler, initialize, stand
 from .test_engine import P, edit, loaded
 
 
@@ -161,6 +161,77 @@ class NativeConnection(TestCase):
         self.host.update(address=self.url, mismatch=False)
         with self.assertRaises(ValueError):
             self.connect(mode="manual", address=self.url)
+
+    def test_manual_override_tracks_the_original_printer_and_its_address(self):
+        source = "http://printer.local"
+        self.host["address"] = source
+        args = dict(mode="manual", active="OV Machine", detected=source, address=self.url)
+        path = profile_path(self.root, "machine/OV Machine", False)
+        before = path.read_bytes()
+        state = self.connect(**args)
+        self.assertEqual((state["address"], state["detected"]), (self.url, source))
+        self.start()
+        self.assertTrue(self.call()["online"])
+        self.assertEqual(self.call()["address"], self.url)
+        self.assertEqual(path.read_bytes(), before)
+        for change in (dict(address=""), dict(address="http://new.local"), dict(active="OV Other")):
+            with self.subTest(change=change):
+                old = self.host
+                self.host = dict(old, **change)
+                self.assertFalse(self.call()["bound"])
+                with self.assertRaises(ValueError):
+                    self.connect(**args)
+                self.host = old
+                self.assertTrue(self.call()["online"])
+
+    def test_explicit_address_change_for_same_vault_and_return_to_profile(self):
+        self.connect()
+        _, peer = self.enterContext(stand(self.home, self.vault, namespace="orcavault"))
+        other = f"http://127.0.0.1:{peer.server_port}"
+        origin = dict(active="OV Machine", detected=self.url)
+        result = self.connect(**origin, mode="manual", address=other, previous=self.url)
+        self.assertTrue(result["online"])
+        self.start()
+        self.assertEqual(self.call()["address"], other)
+        self.assertTrue(self.connect(**origin, previous=other)["online"])
+        self.start()
+        self.assertEqual(self.call()["address"], self.url)
+        self.host["address"] = ""
+        self.assertFalse(self.call()["bound"])
+
+    def test_editing_address_cannot_redirect_a_saved_queue_to_another_vault(self):
+        self.connect()
+        for empty in (False, True):
+            _, server, other = self.endpoint(empty=empty)
+            with self.subTest(empty=empty), self.assertRaises(ValueError):
+                self.connect(
+                    mode="manual", active="OV Machine", detected=self.url, address=other, previous=self.url
+                )
+            self.assertFalse(server.posts)
+            self.assertEqual(self.call()["address"], self.url)
+
+    def test_discovery_and_creation_use_one_connection_per_user_action(self):
+        _, server, url = self.endpoint(empty=True)
+        self.host["address"] = url
+        sockets = []
+        original = Handler.handle_item
+
+        def record(handler):
+            sockets.append(handler.connection)
+            original(handler)
+
+        with (
+            patch.object(Handler, "protocol_version", "HTTP/1.1"),
+            patch.object(Handler, "do_GET", record),
+            patch.object(Handler, "do_POST", record),
+        ):
+            self.assertTrue(self.connect()["createRequired"])
+            self.assertEqual(len(sockets), 2)
+            self.assertEqual(len(set(sockets)), 1)
+            sockets.clear()
+            self.assertTrue(self.connect(create=True)["online"])
+            self.assertEqual(len(set(sockets)), 1)
+            self.assertEqual(server.posts, ["meta", "limit", "device_" + self.device])
 
     def test_create_requires_fresh_confirmation(self):
         _, server, url = self.endpoint(empty=True)

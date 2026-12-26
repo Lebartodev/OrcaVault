@@ -56,6 +56,8 @@ class Moon:
     host = "127.0.0.1"
     auth = None
     inventory_bytes = 0
+    _connection = None
+    _reuse = False
 
     def __init__(self, directory, vault, port):
         self.vault = uid(vault)
@@ -110,7 +112,9 @@ class Moon:
             body = json.dumps(dict(params, value=value), ensure_ascii=False, allow_nan=False).encode()
         else:
             path += "?" + urlencode(params)
-        conn = (HTTPSConnection if self.secure else HTTPConnection)(self.host, self.port, timeout=5)
+        connection = HTTPSConnection if self.secure else HTTPConnection
+        conn = self._connection or connection(self.host, self.port, timeout=5)
+        self._connection = None
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if method == "GET" and key is None:
             headers["Accept-Encoding"] = "gzip"
@@ -119,10 +123,13 @@ class Moon:
         try:
             conn.request(method, path, body, headers)
             res = conn.getresponse()
-            if res.status in (408, 429) or res.status >= 500:
-                raise Offline()
-            require(res.status in (200, 404), f"Доступ к БД · HTTP {res.status}")
-            data = response_body(res)
+            with closing(res):
+                if res.status in (408, 429) or res.status >= 500:
+                    raise Offline()
+                require(res.status in (200, 404), f"Доступ к БД · HTTP {res.status}")
+                data = response_body(res)
+            if self._reuse and not res.will_close:
+                self._connection = conn
             try:
                 reply = json.loads(data, object_pairs_hook=unique_fields)
             except (ValueError, RecursionError):
@@ -147,7 +154,8 @@ class Moon:
         except (OSError, HTTPException) as exc:
             raise Offline() from exc
         finally:
-            conn.close()
+            if self._connection is None:
+                conn.close()
 
     def inventory(self):
         db = self.request("GET")
@@ -177,6 +185,18 @@ class RemoteMoon(Moon):
     namespace = "orcavault"
     can_compact = False
     supports_limit = False
+
+    @contextmanager
+    def session(self):
+        """Одно соединение на операцию. Между операциями заново разрешаем имя принтера."""
+        self._reuse = True
+        try:
+            yield
+        finally:
+            self._reuse = False
+            if self._connection is not None:
+                self._connection.close()
+                self._connection = None
 
     def __init__(self, address, vault=None, *, auth="trusted", secret=None, writable=False):
         require(

@@ -206,9 +206,9 @@ class LiveRouter(Scheduler):
         self.unconfirmed = set(checked(root / "mail").glob("*.switch"))
         super().__init__(root, moons, **kwargs)
 
-    def select(self, slot, printer, *, mode=None):
+    def select(self, slot, printer, *, mode=None, detected=""):
         self.ready = False
-        super().select(slot, printer, mode=mode)
+        super().select(slot, printer, mode=mode, detected=detected)
 
     def matches(self, host, slot):
         if host.get("mismatch"):

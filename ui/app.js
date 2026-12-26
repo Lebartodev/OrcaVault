@@ -197,7 +197,7 @@ function receive({requestId:id,...msg}){
  }
  if(msg.error){
   if(info.native&&request==='connect'&&settings){
-   settings.error=/HTTP (401|403)$/.test(msg.error)?'authDenied':msg.error;
+   settings.error=/HTTP (401|403)$/.test(msg.error)?'authDenied':msg.error==='timeout'?'connectTimeout':msg.error;
    render()
   }else toast(translate(msg.error));
   if(!['status','hello'].includes(request))send('status');
@@ -710,8 +710,8 @@ function nativeConnection(){
   el('h2','row',icon('connection'),t(model.bound?'connection':'start')));
  if(model.mismatch){card.append(box('notice',t('invalidHost')));return card}
  settings??={};
- const addr=input('address',detected||settings.address||model.address||'');
- addr.readOnly=!!detected;addr.placeholder='printer.local';addr.spellcheck=false;
+ const addr=input('address',settings.address??(model.address||detected||''));
+ addr.placeholder='printer.local';addr.spellcheck=false;
  const secret=input('credential','','password');
  secret.autocomplete='off';secret.spellcheck=false;secret.maxLength=4096;
  const field=label('credential',secret),hint=small('');
@@ -729,7 +729,7 @@ function nativeConnection(){
  }
  function connect(){
   if(busy)return;
-  const address=endpoint(addr.value),mode=detected?'orca':'manual';
+  const address=endpoint(addr.value),mode=address===detected?'orca':'manual';
   if(!address){secret.value='';toast(t('invalidAddress'));addr.focus();return}
   const credentials={};
   if(auth.value!=='trusted'){
@@ -741,10 +741,11 @@ function nativeConnection(){
   }
   settings.address=address;settings.auth=auth.value;
   clearIssue();
-  connecting={active:info.active,address,mode,auth:auth.value};
+  connecting={active:info.active,address,mode,auth:auth.value,detected};
+  if(model.address&&address!==model.address)connecting.previous=model.address;
   send('connect',{...connecting,...credentials})
  }
- addr.oninput=()=>{secret.value='';clearIssue()};
+ addr.oninput=()=>{settings.address=addr.value;secret.value='';clearIssue()};
  secret.oninput=clearIssue;
  secret.onkeydown=e=>{if(e.key==='Escape')secret.value=''};
  const submit=btn(settings.error?'retry':'connect','connection',connect,'primary',busy);
@@ -753,6 +754,12 @@ function nativeConnection(){
  submit.dataset.connect='';update();
  card.append(small(t(detected?'host':'manual')+' · '+info.active),
   box('wrap',label('address',addr),label('auth',auth),field),issue,box('wrap',submit,hint));
+ if(detected){
+  const restore=btn('useProfileAddress','machine',()=>{
+   addr.value=detected;addr.oninput();addr.focus()
+  },'link');
+  card.append(box('wrap',small(t('profileAddress')+' · '+detected),restore))
+ }
  return card
 }
 function legacyConnection(){

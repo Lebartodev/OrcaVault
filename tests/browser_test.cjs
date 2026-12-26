@@ -214,11 +214,15 @@ async function run(){
   // Имитируем первый диалог сетевого доступа в Pages, без реального сетевого узла.
   await p.evaluate(()=>{
    const state={...model,writeLimit:15.5*1024*1024,bytes:13*1024*1024,detected:"",auth:"trusted"};
-   const start={active:info.active,detected:"",auth:"trusted",bound:false,language:"en"};
+   const start={active:info.active,detected:"http://printer.local",auth:"trusted",bound:false,language:"en"};
    let attempts=0;
    orca.postMessage=req=>{
     if(req.action==='poll'||req.action==='observe')return;
-    if(req.action==='connect')attempts++;
+    if(req.action==='connect'){
+     if(req.mode!=='manual'||req.detected!==start.detected||req.address!=='http://192.0.2.1:7125')
+      throw new Error('Wrong manual endpoint');
+     attempts++
+    }
     if(req.action==='manual'){
      setTimeout(()=>receive({...state,exitChecked:true,requestId:req.requestId}),1200);
      return
@@ -228,12 +232,17 @@ async function run(){
    };
    receive({hello:true,native:true,installed:true,...start})
   });
-  await loc('#main input[type=text]').fill('lab.local:7125');
+  const address=loc('#main input[type=text]');
+  assert.equal(await address.inputValue(),'http://printer.local');
+  await address.fill('192.0.2.1:7125');
+  await click('Use profile address');
+  assert.equal(await address.inputValue(),'http://printer.local');
+  await address.fill('192.0.2.1:7125');
   await click('Connect');
   await loc('#main [role=alert]').waitFor();
   await p.waitForTimeout(5800);
   assert.match(await loc('#main [role=alert]').innerText(),/Orca blocked network access/);
-  assert.equal(await loc('#main input[type=text]').inputValue(),'http://lab.local:7125');
+  assert.equal(await address.inputValue(),'http://192.0.2.1:7125');
   await shot('07-permission');
   await click('Retry');
   await loc('.storage').waitFor();
