@@ -7,7 +7,7 @@ from bridge import view as engine_view
 from client import RESELECT, label
 from files import read, scan, write
 from history import revision
-from presets import FIELDS, SYSTEM, commands, require, system_parent, uid
+from presets import FIELDS, SYSTEM, commands, require, uid
 from rules import same
 from transport import MAX_INVENTORY_WRITE, Offline, RemoteMoon
 
@@ -50,38 +50,48 @@ class ConnectedMoon(Presence, RemoteMoon):
         self.setup(device[:8], lambda: device)
 
 
-def availability(row, host):
-    """Используем решение Orca для загруженной копии в текущем контексте."""
-    loaded = host.get("loaded")
-    k = row["key"]
-    kind, name = k.split("/", 1)
-    if loaded is None:
-        return "unknown"
-    if k not in loaded:
-        if not (row["local"] or row.get("displayName")):
-            return "unknown"
-        parent = row.get("fileParent") or (row["local"] or {}).get("inherits")
-        if (
-            parent
-            and "systems" in host
-            and not system_parent(kind, parent, host["systems"])
-            and kind + "/" + parent not in loaded
-        ):
-            row["missingBase"] = parent
-        return "notLoaded"
-    if kind == "machine":
-        return "activePrinter" if name == host["active"] else "otherPrinter"
-    return {True: "compatible", False: "incompatible"}.get(host.get("compatible", {}).get(k), "unknown")
+def profile_catalog(state, host):
+    """Orca определяет состав локальной библиотеки. Диагностика на диске остаётся в клиенте."""
+    loaded, hidden = host.get("loaded"), set(host.get("hidden", ()))
+    compatible = host.get("compatible", {})
+    catalog, ignored, bases = {}, set(), {}
+    for row in state["rows"]:
+        k = row["key"]
+        local = row["local"] is not None and (loaded is None or k in loaded)
+        remote_only = row["remote"] and not row["local"] and not row["error"]
+        needs_action = row["missing"] or row["plan"] or row["state"] in ("queued", "conflict")
+        # Скрытая, но загруженная база нужна для проверки зависимостей перед отправкой.
+        if not needs_action and not remote_only and (not local or k in hidden):
+            if local and not row["error"]:
+                bases[k] = row
+            if not row["pid"]:
+                ignored.add(k)
+            continue
+        if not local or loaded is None:
+            row["availability"] = "unknown"
+        elif k.startswith("machine/"):
+            row["availability"] = "activePrinter" if k == "machine/" + host["active"] else "otherPrinter"
+        else:
+            row["availability"] = {True: "compatible", False: "incompatible"}.get(
+                compatible.get(k), "unknown"
+            )
+        catalog[k] = row
+    names = {k.split("/", 1)[1] for k, row in catalog.items() if row["local"]}
+    state["rows"] = list(catalog.values())
+    state["dependencies"] = bases
+    state["offers"] = {i: name for i, name in state["offers"].items() if name in names}
+    state["errors"] = {k: v for k, v in state["errors"].items() if k not in ignored}
+    state["log"] = [entry for entry in state["log"] if entry[2] not in ignored]
+    return catalog | bases
 
 
 def view(c, generation, host):
     state = engine_view(c, generation)
-    by_key = {row["key"]: row for row in state["rows"]}
+    by_key = profile_catalog(state, host)
     for k, row in by_key.items():
         kind = k.split("/")[0]
         left, right = row["local"], row["remote"]
         payload = left or right or {}
-        row["availability"] = availability(row, host)
         base, seen = {}, set()
         name = payload.get("inherits")
         while name and name not in seen:

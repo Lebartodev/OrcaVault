@@ -154,26 +154,64 @@ class NativePackage(TestCase):
         self.assertNotIn("error", result)
         return app
 
-    def test_pages_reports_actual_compatibility_and_unloaded_names(self):
+    def test_pages_shows_only_usable_local_profiles_and_preserves_remote_copies(self):
         a = self.open("A")
         a.bundle.prints.find_preset("OV Child").is_compatible = False
         a.bundle.filaments.find_preset("OV ABS").is_compatible = True
+        a.bundle.prints.find_preset("OV Spare").is_visible = False
         path = self.home / "A/user/default/process/wrong.json"
         original = read(path.with_name("OV Spare.json"))
         write(path, dict(original, name="Фигурки", print_settings_id="Фигурки", inherits="Missing base"))
-        rows = {r["key"]: r for r in a.call("connect", mode="orca")["rows"]}
+        write(
+            path.with_name("Not loaded.json"),
+            dict(original, name="Not loaded", print_settings_id="Not loaded"),
+        )
+        path.with_name("Corrupt.json").write_text("{", encoding="utf-8")
+        before = path.read_bytes()
+        state = a.call("connect", mode="orca")
+        rows = {r["key"]: r for r in state["rows"]}
+        self.assertEqual(set(rows), {"machine/OV Machine", P, D, "filament/OV ABS"})
         self.assertEqual(rows["process/OV Child"].get("availability"), "incompatible")
         self.assertEqual(rows["filament/OV ABS"]["availability"], "compatible")
-        self.assertEqual(rows["process/OV Spare"]["availability"], "unknown")
-        invalid = rows["process/wrong"]
-        self.assertEqual(invalid["displayName"], "Фигурки")
-        self.assertEqual(invalid["availability"], "notLoaded")
-        self.assertEqual(invalid["missingBase"], "Missing base")
-        self.assertFalse(invalid["local"])
-        self.assertNotIn("process/Фигурки", rows)
+        self.assertFalse(state["errors"])
+        self.assertFalse(any("process/" in event[2] for event in state["log"]))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertIn("process/wrong", a.page.worker.service.router.active.errors)
         a.bundle.prints.find_preset("OV Child").is_compatible = True
+        a.bundle.prints.find_preset("OV Spare").is_visible = True
         child = next(r for r in a.call("status")["rows"] if r["key"] == P)
         self.assertEqual(child["availability"], "compatible")
+        self.assertTrue(a.call("selection", keys=[P], detach={})["online"])
+        b = self.open("B")
+        copies = {r["key"]: r for r in b.call("connect", mode="orca")["rows"]}
+        self.assertEqual(copies[P]["state"], "remote")
+        self.assertEqual(b.call("selection", keys=[P], detach={})["pending"], 2)
+
+    def test_hidden_base_is_reviewable_only_as_a_dependency(self):
+        a = self.open("A")
+        a.bundle.prints.find_preset("OV Parent").is_visible = False
+        state = a.call("connect", mode="orca")
+        self.assertNotIn(D, {row["key"] for row in state["rows"]})
+        self.assertEqual(state.get("dependencies", {}).get(D, {}).get("key"), D)
+        result = a.call("selection", keys=[P], detach={})
+        self.assertTrue(result["online"])
+        self.assertEqual(len(result["versions"]), 2)
+        self.assertNotIn(D, {row["key"] for row in result["rows"]})
+
+    def test_broken_linked_file_is_not_listed_or_treated_as_deleted(self):
+        a = self.enroll("A")
+        path = profile_path(self.home / "A", P, False)
+        original = path.read_bytes()
+        posts = list(self.server.posts)
+        path.write_text("{", encoding="utf-8")
+        result = a.call("manual")
+        self.assertNotIn(P, {row["key"] for row in result["rows"]})
+        self.assertIn(P, result["errors"])
+        self.assertFalse(result["trash"])
+        path.write_bytes(original)
+        result = a.call("manual")
+        self.assertTrue(next(row["pid"] for row in result["rows"] if row["key"] == P))
+        self.assertEqual(self.server.posts, posts)
 
     def test_confirm_cleanup_once_for_both_pcs(self):
         a = self.enroll("A")

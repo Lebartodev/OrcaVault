@@ -12,7 +12,7 @@ from files import read, write
 from presenter import execute
 from scheduler import Scheduler
 
-from .fixtures import prepare
+from .fixtures import fixture, prepare
 from .sample import seed
 from .simulator import initialize, stand
 from .stand import VaultMoon
@@ -33,9 +33,17 @@ def main():
             write(work / name / ".ov-stage-c", read(work / name / ".ov-stage-b"))
         seed(work, moons["one"])
         root = work / "A"
+        write(root / "user/default/machine/OV Alt.json", fixture("machine", "OV Alt", inherits="OV Machine"))
         router = Scheduler(root, moons)
         info = host(root)
-        info["compatible"] = {"process/OV Child": True, "process/OV Spare": True, "filament/OV ABS": False}
+        info["compatible"] = {
+            "process/OV Child": True,
+            "process/OV Parent": True,
+            "process/OV Spare": True,
+            "filament/OV ABS": False,
+            "filament/OV PETG": True,
+        }
+        write(root / "user/default/process/Фигурки.json", fixture("process", "Фигурки", inherits="Missing"))
         print(json.dumps(page()), flush=True)
         for line in sys.stdin:
             req = json.loads(line)
@@ -46,6 +54,7 @@ def main():
                     if req["action"] == "switch_test":
                         slot = req["slot"]
                         info.update(slot=slot, active="OV Alt" if slot == "two" else "OV Machine")
+                        info["compatible"]["filament/OV ABS"] = slot == "two"
                         req["action"] = "connect"
                     if req["action"] == "network_test":
                         req["slot"] = info["slot"]

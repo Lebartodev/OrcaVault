@@ -116,6 +116,12 @@ tbody tr:last-child td{border-bottom:0}
 #profiles tbody tr.removing{background:var(--rose)}
 #profiles .heading td:first-child{padding:0;text-align:left;background:var(--soft)}
 #profiles .heading button{justify-content:flex-start;padding:7px 14px;min-width:100%;gap:10px}
+#profiles .heading.nested button{padding-left:42px}
+#profiles .heading.nested td:first-child{background:var(--card)}
+#profiles .heading button[data-group=current]{background:var(--tint);color:var(--accent);padding-block:10px}
+#profiles [data-group=current] .groupTitle{font-size:15px}
+#profiles .heading small{white-space:nowrap}
+#profiles .heading .groupTitle{text-align:left;overflow-wrap:anywhere}
 #profiles .heading button[aria-expanded=true]>.icon{transform:rotate(90deg)}
 #profiles .heading .iconbox{width:26px;height:26px;border-radius:6px}
 #profiles .heading .iconbox svg{width:17px;height:17px}
@@ -134,6 +140,8 @@ tbody tr:last-child td{border-bottom:0}
 .segment{background:var(--soft);padding:3px;border-radius:8px;display:flex;gap:4px}
 .segment button{flex:1;border:1px solid transparent;min-height:28px;padding:5px}
 .segment button.chosen{color:var(--accent);border-color:var(--line);background:var(--card)}
+.segment.views{background:var(--line);padding:3px;gap:0;max-width:100%}
+.views button{flex:auto;padding:6px 12px}
 #detail h2{overflow-wrap:anywhere;font-size:17px}
 #detail .kv{border-bottom:1px solid var(--line);padding:9px 0}
 #detail .kv b{max-width:55%}

@@ -61,7 +61,7 @@ def snapshot(addresses, *, native=False, startup=False):
     bundle = orca.host.preset_bundle()
     active = bundle.current_printer_preset()
     loaded, systems, values, bases = {}, [], {}, {}
-    compatible = {}
+    compatible, hidden = {}, []
     # Orca вызывает on_load в потоке загрузчика. Plater и app_info доступны только в UI.
     dirty = False if startup else orca.host.plater().is_presets_dirty()
     accounts = set()
@@ -96,6 +96,8 @@ def snapshot(addresses, *, native=False, startup=False):
             if path.name != name + ".json" or (path.parent != folder and not base) or k in loaded:
                 continue
             loaded[k] = base
+            if getattr(preset, "is_visible", True) is False:
+                hidden.append(k)
             if kind != "machine" and isinstance(flag := getattr(preset, "is_compatible", None), bool):
                 compatible[k] = flag
             if INSTALLED:
@@ -108,6 +110,7 @@ def snapshot(addresses, *, native=False, startup=False):
     info = dict(
         loaded=loaded,
         compatible=compatible,
+        hidden=hidden,
         systems=systems,
         dirty=bool(dirty),
         active=active.name,

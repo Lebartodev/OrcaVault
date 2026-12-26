@@ -62,6 +62,16 @@ for(const language of ["ru","en"]){
  checkPlan([local],false);
  checkPlan([parent],true);
  checkPlan([local,parent],true);
+ ctx.hidden={key:"process/Hidden",local:{inherits:"Base"},availability:"compatible",code:{local:[]}};
+ vm.runInContext(`
+   reset();busy=false;section="profiles";model.online=true;model.rows=[hidden];
+   model.dependencies={"process/Base":{key:"process/Base",local:{}}};
+   stage(hidden,true);syncSelection()
+ `,ctx);
+ assert.ok(dialog.open,"A required hidden base always needs review");
+ assert.deepEqual(dialog.find("b").map(n=>n.children[0]),["Base","Hidden"]);
+ dialog.close();
+ vm.runInContext('reset();section="overview"',ctx);
  assert.equal(sent.length,0);
  console.log(language,"restart notice OK");
 }

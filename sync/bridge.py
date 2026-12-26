@@ -73,8 +73,7 @@ def pending_action(job):
 
 def view(c, generation):
     history = c.h
-    mismatches = {}
-    local, issues = scan(c.root, mismatches=mismatches)
+    local, issues = scan(c.root)
     stamp = plan_stamp(c, generation, history, local, issues)
     ids = c.by_key()
     queued = {job["row"]["pid"] for job in c.queue}
@@ -129,7 +128,6 @@ def view(c, generation):
                 destination=job["dest"] if job and job["dest"] != k else None,
                 at=max(head.get("at", 0), disk.get("modified", 0)) or None,
                 version=head.get("depth"),
-                **mismatches.get(k, {}),
             )
         )
     return dict(

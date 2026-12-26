@@ -2,7 +2,7 @@
 // Исполнитель хранит подтверждённые связи. До нажатия «Синхронизировать» выбор остаётся на странице.
 const $=id=>document.getElementById(id);
 const sections=['overview','profiles','history','trash','log','settings'];
-const kinds=['machine','process','filament'];
+const kinds=['machine','filament','process'];
 const groupNames={machine:'machines',process:'processes',filament:'filaments'};
 const colors={machine:'blue',process:'purple',filament:'green'};
 const paths={
@@ -47,8 +47,8 @@ let pf,hf,opened,draft,collapsed,chosen,detail,settings;
 let syncing=false,slowTimer,exitTimer,exitStamp;
 function reset(){
  exitStamp=null;syncing=false;
- pf={search:'',type:'',state:'',availability:''};hf={pid:'',device:'',time:''};
- opened=null;draft=new Map();collapsed=new Set();chosen=[];detail={mode:'params',q:'',diff:false};settings=null;
+ profileFilters(false);hf={pid:'',device:'',time:''};
+ opened=null;draft=new Map();chosen=[];detail={mode:'params',q:'',diff:false};settings=null;
 }
 reset();
 const t=k=>(info.native&&messages[lang]['native_'+k])||
@@ -217,7 +217,7 @@ function receive({requestId:id,...msg}){
  if(switched||model.stamp!==msg.stamp){$('dialog').close();hideMenu()}
  if(switched){reset();$('feedback').hidden=true}
  if(settings&&model.limit!==msg.limit)delete settings.limit;
- if(msg.hasInventory&&pf.state==='unverified')pf.state='';
+ if(msg.hasInventory&&pf.state==='unverified'){pf.state='';resetGroups()}
  model=msg;info={...info,active:msg.active,detected:msg.detected,slot:msg.slot,language:msg.language||info.language};
  pref=msg.prefs||pref;appearance();
  if(waiting&&!switched&&waiting.vault===msg.vault&&waiting.generation===msg.generation){
@@ -245,8 +245,8 @@ function syncSelection(){
  const additions=rows.filter(r=>!r.pid),removals=rows.filter(r=>r.pid);
  const [one]=additions;
  if(rows.length===1&&one?.local&&!one.remote&&!one.code.local.length&&section==='profiles'&&
-    !collapsed.has(kindOf(one.key))&&filteredRows().includes(one)&&
-    ['compatible','activePrinter'].includes(one.availability)&&!model.rows.some(r=>r.key===parentKey(one))){
+    visibleProfiles(profileGroups()).includes(one)&&
+    forActive(one)&&!baseProfile(one,one.local)){
   approve('selection',{keys:[one.key],detach:{}});return
  }
  plan(additions,null,removals)
@@ -295,7 +295,7 @@ function render(){
    if(list.length===1&&matches.some(r=>r.renameTarget===list[0].key))continue;
    if(list.length===1&&draft.has(list[0].key))continue;
    notice(t('offer')+' '+name+'?',list.length===1&&btn('selectOffer','plus',()=>{
-    stage(list[0],true);filtered('')
+    stage(list[0],true);filtered('',!forActive(list[0]))
    },'link',blocked()||lockedRow(list[0])),btn('dismiss','close',()=>send('dismiss',{id}),'flat'))
   }
   for(const [k,v] of Object.entries(model.errors)){
@@ -315,7 +315,15 @@ function render(){
  const draw={overview,profiles,history:historyView,trash:trashView,log:logView,settings:settingsView};
  draw[section](main)
 }
-function filtered(state){pf={search:'',type:'',state,availability:''};collapsed.clear();go('profiles')}
+function profileFilters(library,state=''){
+ pf={search:'',type:'',state,library};
+ resetGroups()
+}
+function resetGroups(){
+ collapsed=new Set(pf.search||pf.type||pf.state?[]:['otherPrinters','vaultOnly'])
+}
+function filtered(state,library=!!state){profileFilters(library,state);go('profiles')}
+const forActive=r=>r.availability==='activePrinter'||r.availability==='compatible';
 function overview(main){
  const dash=box('dash');main.append(title('overview'),dash);
  function card(id,ic,...children){
@@ -326,7 +334,7 @@ function overview(main){
  card('exchange','sync',kv('last',iso(model.last)),kv('next',iso(model.next)),btn('sync','sync',syncSelection,'link'));
  const stats=box('statsbox');
  kinds.forEach(kind=>{
-  const rows=model.rows.filter(r=>kindOf(r.key)===kind),count=rows.filter(r=>r.pid).length;
+  const rows=model.rows.filter(r=>forActive(r)&&kindOf(r.key)===kind),count=rows.filter(r=>r.pid).length;
   const bar=box(colors[kind]);bar.style.width=(100*count/(rows.length||1))+'%';
   stats.append(box('stat',box('row',tile(kind,colors[kind]),txt(t(groupNames[kind]))),box('',el('strong','',count),small(' / '+rows.length)),box('track',bar)))
  });
@@ -371,36 +379,62 @@ function matchState(r,s){
  if(s==='missing')return !!r.missing;
  return r.state===s
 }
-const profileName=r=>r.displayName||nameOf(r.key);
 const parentKey=r=>kindOf(r.key)+'/'+((r.local||r.remote)?.inherits||'');
+function baseProfile(row,payload){
+ if(!payload?.inherits)return;
+ const key=kindOf(row.key)+'/'+payload.inherits;
+ return model.dependencies?.[key]||model.rows.find(r=>r.key===key)
+}
 const lockedRow=r=>r.locked||['conflict','error','queued','missing','pending'].includes(r.state)||
- r.availability==='notLoaded'||(!r.local&&!r.remote);
+ (!r.local&&!r.remote);
 const marked=r=>draft.has(r.key)?!r.pid:!!r.pid;
 function stage(r,checked){
  if(checked===!!r.pid)draft.delete(r.key);
  else draft.set(r.key,r.pid)
 }
-function filteredRows(){
+function profileGroups(){
  const query=pf.search.trim().toLowerCase();
- return model.rows.filter(r=>(!pf.type||pf.type===kindOf(r.key))&&matchState(r,pf.state)&&
-  (!pf.availability||pf.availability===r.availability||pf.availability==='compatible'&&r.availability==='activePrinter')&&
-  profileName(r).toLowerCase().includes(query))
+ const rows=model.rows.filter(r=>(!pf.type||pf.type===kindOf(r.key))&&matchState(r,pf.state)&&
+  nameOf(r.key).toLowerCase().includes(query));
+ const groups=[];
+ function add(id,icon,label,items,nested=false){
+  if(items.length)groups.push({id,icon,label,items,nested,folded:collapsed.has(id)})
+ }
+ if(pf.library){
+  for(const kind of kinds)add(kind,kind,t(groupNames[kind]),rows.filter(r=>kindOf(r.key)===kind))
+ }else{
+  const current=rows.filter(forActive);
+  add('current','machine',info.active,current);
+  if(!collapsed.has('current')){
+   for(const kind of ['filament','process']){
+    add(kind,kind,t(groupNames[kind]),current.filter(r=>kindOf(r.key)===kind),true)
+   }
+  }
+  add('otherPrinters','machine',t('otherPrinters'),rows.filter(r=>r.availability==='otherPrinter'));
+  add('vaultOnly','storage',t('vaultOnly'),rows.filter(r=>!r.local&&r.remote&&!r.missing))
+ }
+ return groups
 }
+const groupRows=g=>g.id==='current'?g.items.filter(r=>r.availability==='activePrinter'):g.items;
+const visibleProfiles=groups=>groups.flatMap(g=>g.folded?[]:groupRows(g));
 function profiles(main){
- const filterChange=()=>{collapsed.clear();opened=null;$('detail').hidden=true;grid()};
+ const filterChange=()=>{resetGroups();opened=null;$('detail').hidden=true;grid()};
  const filter=(label,ops,k)=>select(label,[['',t(label)],...ops.map(o=>[o,t(o)])],pf[k],v=>{pf[k]=v;filterChange()});
  const states=Object.keys(statuses).filter(k=>k!=='unverified'||inventoryMissing());
  const scope=box('');scope.id='scope';const sheet=box('');sheet.id='sheet';
- const availability=select('compatibility',[['',t('anyPrinter')],['compatible',t('forActive')],
-  ...['incompatible','notLoaded','unknown'].map(k=>[k,t(k)])],pf.availability,v=>{pf.availability=v;filterChange()});
- availability.title=t('compatibilityNote');
- main.append(title('profiles',small(t('total')+' · '+model.rows.length)),
+ const views=box('segment views');
+ for(const library of [false,true]){
+  const active=pf.library===library;
+  const button=btn(library?'library':'forActive',library?'profiles':'machine',()=>filtered('',library),'flat'+(active?' chosen':''));
+  button.setAttribute('aria-pressed',String(active));views.append(button)
+ }
+ main.append(title('profiles',views),
   box('tools',search('search',pf.search,v=>{pf.search=v;filterChange()}),filter('allTypes',kinds,'type'),
-   filter('allStates',states,'state'),availability),scope,sheet);
+   filter('allStates',states,'state')),scope,sheet);
  grid();if(opened)showDetail()
 }
 function selectionControls(rows){
- const editable=rows.filter(r=>!collapsed.has(kindOf(r.key))&&!lockedRow(r));
+ const editable=rows.filter(r=>!lockedRow(r));
  const changeAll=checked=>{
   if(busy&&request!=='status')return;
   for(const r of editable)stage(r,checked);
@@ -409,7 +443,7 @@ function selectionControls(rows){
  const scope=$('scope');
  scope.replaceChildren(btn('selectAll',null,()=>changeAll(true),'link',blocked()||editable.every(marked)),
   btn('clear',null,()=>changeAll(false),'flat',blocked()||!editable.some(marked)),
-  txt(t('selected')+' · '+model.rows.filter(marked).length+' '+t('of')+' '+model.rows.length,'muted small'));
+  txt(t('selected')+' · '+rows.filter(marked).length+' '+t('of')+' '+rows.length,'muted small'));
  if(draft.size){
   scope.append(txt(t('draftCount')+' · '+draft.size,'push accent'),
    btn('discard',null,()=>{if(!busy||request==='status'){draft.clear();grid()}},'flat'))
@@ -417,25 +451,25 @@ function selectionControls(rows){
  $('head').querySelector('[data-sync]').replaceWith(syncButton())
 }
 function grid(){
- const rows=filteredRows(),sheet=$('sheet');
- selectionControls(rows);
- if(!rows.length){
-  sheet.className='card';sheet.replaceChildren(empty(model.rows.length?'noMatch':'noProfile','search',model.rows.length?btn('reset',null,()=>filtered(''),'link'):null));return
+ const groups=profileGroups(),sheet=$('sheet');
+ selectionControls(visibleProfiles(groups));
+ if(!groups.length){
+  const filtering=pf.search||pf.type||pf.state;
+  const action=filtering?btn('reset',null,()=>filtered('',pf.library),'link'):!pf.library&&btn('library','profiles',()=>filtered('',true),'link');
+  sheet.className='card';sheet.replaceChildren(empty(model.rows.length?'noMatch':'noProfile','search',action));return
  }
  const cells=[];
- for(const kind of kinds){
-  const group=rows.filter(r=>kindOf(r.key)===kind);
-  if(!group.length)continue;
-  const folded=collapsed.has(kind);
+ for(const group of groups){
+  const {id,icon,label,items,nested,folded}=group;
   const toggle=btn('','right',()=>{
-   if(folded)collapsed.delete(kind);else collapsed.add(kind);
-   grid();$('profiles').querySelector('[data-group="'+kind+'"]').focus({preventScroll:true})
+   if(folded)collapsed.delete(id);else collapsed.add(id);
+   grid();$('profiles').querySelector('[data-group="'+id+'"]').focus({preventScroll:true})
   },'flat');
-  toggle.dataset.group=kind;toggle.setAttribute('aria-expanded',String(!folded));
-  toggle.append(tile(kind,colors[kind]),txt(t(groupNames[kind]),'groupTitle'),small(group.filter(marked).length+' / '+group.length));
-  const heading=tr(toggle);heading.className='heading';heading.cells[0].colSpan=8;
+  toggle.dataset.group=id;toggle.setAttribute('aria-expanded',String(!folded));
+  toggle.append(tile(icon,colors[icon]),txt(label,'groupTitle'),small(items.filter(marked).length+' / '+items.length));
+  const heading=tr(toggle);heading.className='heading'+(nested?' nested':'');heading.cells[0].colSpan=8;
   cells.push(heading);
-  if(!folded)cells.push(...profileTree(group))
+  if(!folded)cells.push(...profileTree(groupRows(group),id))
  }
  const node=table(['linked','name','availability','pc','printer','revision','when','status'],cells);node.id='profiles';
  node.tHead.rows[0].cells[2].title=t('compatibilityNote');
@@ -443,7 +477,7 @@ function grid(){
  sheet.className='card scroll sheet';sheet.replaceChildren(node);
  sheet.scrollTop=scrollTop;sheet.scrollLeft=scrollLeft
 }
-function profileTree(rows){
+function profileTree(rows,group){
  const children=new Map(),remaining=new Set(rows.map(r=>r.key)),result=[];
  for(const row of rows){
   const parent=parentKey(row);
@@ -452,7 +486,7 @@ function profileTree(rows){
  }
  function add(row,depth){
   if(!remaining.delete(row.key))return;
-  result.push(profileRow(row,depth));
+  result.push(profileRow(row,depth,group));
   for(const child of children.get(row.key)||[])add(child,depth+1)
  }
  const roots=rows.filter(r=>!remaining.has(parentKey(r)));
@@ -461,8 +495,8 @@ function profileTree(rows){
  for(const row of rows)if(remaining.has(row.key))add(row,0);
  return result
 }
-function profileRow(r,depth){
-  const k=r.key,name=profileName(r);
+function profileRow(r,depth,group){
+  const k=r.key,name=group==='current'?t('printerProfile'):nameOf(k);
   const toggle=()=>{
    if(mark.disabled||busy&&request!=='status'){mark.checked=marked(r);return}
    stage(r,!marked(r));grid();focusRow(k)
@@ -477,14 +511,13 @@ function profileRow(r,depth){
   if(inventoryMissing())remote.title=t('unknown');
   const action=draft.has(k)?txt(t(r.pid?'toDetach':'toEnable'),r.pid?'removeMark small':'accent small'):null;
   const available=txt(t(r.availability),['activePrinter','compatible'].includes(r.availability)?'present':'muted');
-  const title=box('name',dep,el('b','',name),menu);
+  const title=box('name',group==='vaultOnly'&&icon(kindOf(k)),dep,el('b','',name),menu);
   if(depth){
    title.classList.add('child');
    title.style.paddingLeft=Math.min(depth,3)*14+'px';
    title.title=t('parent')+' · '+nameOf(parentKey(r))
   }
-  const missing=r.missingBase&&txt(t('missingBase')+' · '+r.missingBase,'small removeMark');
-  const row=tr(mark,box('',title,action,missing),available,presence(r.local||r.displayName),remote,r.version?'v'+r.version:'—',shortDate(r.at),status(r));
+  const row=tr(mark,box('',title,action),available,presence(r.local),remote,r.version?'v'+r.version:'—',shortDate(r.at),status(r));
   row.cells[6].title=iso(r.at);row.tabIndex=0;row.dataset.key=k;
   row.classList.toggle('selected',draft.has(k));row.classList.toggle('removing',draft.has(k)&&!!r.pid);
   row.classList.toggle('active',opened===k);
@@ -587,12 +620,11 @@ function showDetail(){
  if(row.local&&row.remote)tools.append(btn('compare','compare',()=>comparePC(row)));
  panel.replaceChildren(box('stack',
   box('split',small(t('readOnly')),tool('close','close',closePanel)),
-  box('row',tile(kind,colors[kind]),el('h2','',profileName(row))),
+  box('row',tile(kind,colors[kind]),el('h2','',nameOf(row.key))),
   box('wrap',status(row),(row.local||row.remote)&&small(t('source')+' · '+t(row.local?'pc':'printer'))),
   row.error&&box('notice',translate(row.error)),
-  row.missingBase&&box('notice',t('missingBase')+' · '+row.missingBase),
   kv('availability',t(row.availability)),kind!=='machine'&&small(t('compatibilityNote')),
-  !row.missingBase&&kv('parent',row.fileParent||data.inherits||'—'),modes,search('paramSearch',detail.q,v=>{detail.q=v;values()}),
+  kv('parent',data.inherits||'—'),modes,search('paramSearch',detail.q,v=>{detail.q=v;values()}),
   el('label','row small',check(t('diffOnly'),detail.diff,v=>{detail.diff=v;values()}),t('diffOnly')),content,tools));
  values()
 }
@@ -638,11 +670,14 @@ function summary(up,down,del){
 function plan(rows,dir=null,removals=[]){
  const keys=rows.map(r=>r.key),choices={},body=box('stack'),counter=box(''),entries=box('stack');
  const detach=Object.fromEntries(removals.map(r=>[r.pid,r.ref]));
- if(!dir&&(pf.search||pf.type||pf.state||pf.availability||collapsed.size))body.append(small(t('selectScope')));
+ if(!dir&&draft.size){
+  const visible=new Set(visibleProfiles(profileGroups()));
+  if([...rows,...removals].some(r=>!visible.has(r)))body.append(small(t('selectScope')))
+ }
  body.append(counter,entries);
  if(removals.length){
   body.append(box('notice',icon('warning'),txt(t('warning'),'flex')));
-  for(const row of removals)body.append(box('row',icon(kindOf(row.key)),el('b','break',profileName(row)),txt(t('toDetach'),'push removeMark')))
+  for(const row of removals)body.append(box('row',icon(kindOf(row.key)),el('b','break',nameOf(row.key)),txt(t('toDetach'),'push removeMark')))
  }
  function build(){
   let up=0,down=0,unresolved=false,overwrite=false,required=false;
@@ -654,7 +689,7 @@ function plan(rows,dir=null,removals=[]){
    const conflict=row.local&&row.remote&&row.state!=='same';
    if(keys.includes(row.key)&&dir&&conflict)choices[row.key]=dir==='upload'?'local':'remote';
    const source=choices[row.key]==='remote'?row.remote:row.local||row.remote;
-   const parent=model.rows.find(r=>r.key===kindOf(row.key)+'/'+source?.inherits);
+   const parent=baseProfile(row,source);
    if(parent)add(parent);
    let action=row.local?(row.remote?'match':'upload'):'download';
    const line=box('stack',box('row',!keys.includes(row.key)&&icon('link'),el('b','break',nameOf(row.key)),small(t(kindOf(row.key)))));
@@ -787,8 +822,7 @@ function logView(main){
   const isError=notice&&!!reason,waiting=group==='В очереди'||event==='Ожидает перезапуска';
   const label=isError?'error':waiting?event==='Ожидает перезапуска'?'pending':'queued':notice?'notice':'ok';
   const op=code?translate(group)+' · '+t(({manual:'sync',host:'host',enable:'enable'})[code]||code):isError?t('sync'):translate(event);
-  const profile=model.rows.find(r=>r.key===subject);
-  return tr(iso(at),op,profile?profileName(profile):subject?.includes('/')?nameOf(subject):translate(subject),
+  return tr(iso(at),op,subject?.includes('/')?nameOf(subject):translate(subject),
    tag(label,isError?'red':waiting?'blue':notice?'amber':'green',isError?'warning':waiting?'clock':notice?'warning':'check'),
    isError?translate(event):'—',isError?btn('retry','sync',()=>send('manual'),'link'):'')
  });
