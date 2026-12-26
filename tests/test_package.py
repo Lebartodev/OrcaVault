@@ -14,6 +14,7 @@ from assets import VERSION
 from files import profile_path, read, write
 from package import bundle
 from presets import SYSTEM
+from store import Store
 
 from .fixtures import prepare
 from .simulator import initialize, stand
@@ -177,6 +178,40 @@ class NativePackage(TestCase):
         self.assertFalse(state["pending"] or state["queued"] or state["errors"])
         self.assertEqual({row["key"] for row in state["rows"] if row["pid"]}, {*ALL, D})
         self.assertEqual(len([k for k in self.server.posts if not k.startswith("device_")]), 5)
+
+    def test_update_preserves_offline_save_and_publishes_it_once(self):
+        root = self.home / "A/.orcavault"
+        # Меняем только версию пакета, чтобы проверить повторную инициализацию на той же схеме.
+        with patch.object(self, "source", self.code.replace(VERSION, "0.9.9")):
+            old = self.enroll("A")
+        before = old.call("prefs", lang="ru", theme="dark")
+        self.server.offline = True
+        child = profile_path(root, P, False)
+        write(child, dict(read(child), layer_height="0.19"))
+        self.assertEqual(old.call("manual")["queued"], 1)
+        old.close(exiting=False)
+        self.assertEqual(read(root / "installation.json")["version"], "0.9.9")
+        queue = Store(root, self.vault).data["queue"]
+        self.server.posts.clear()
+
+        updated = self.open("A")
+        after = updated.call("status")
+        self.assertEqual(read(root / "installation.json")["version"], VERSION)
+        for key in ("device", "prefs", "address"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(after["queued"], 1)
+        self.assertEqual(Store(root, self.vault).data["queue"], queue)
+        self.assertFalse(self.server.posts)
+
+        self.server.offline = False
+        self.assertEqual(updated.call("manual")["queued"], 0)
+        updated.close()
+        state = self.open("A").call("status")
+        self.assertTrue(state["online"])
+        self.assertFalse(state["queued"] or state["errors"])
+        self.assertEqual({row["key"] for row in state["rows"] if row["pid"]}, {*ALL, D})
+        revisions = [key for key in self.server.posts if not key.startswith("device_")]
+        self.assertEqual(revisions, [queue[0]["row"]["op"]])
 
     def test_network_success_does_not_refresh_stale_host(self):
         self.enroll("A")
