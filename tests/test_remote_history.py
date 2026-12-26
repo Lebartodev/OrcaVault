@@ -8,7 +8,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from client import Client
-from files import profile_path, read
+from files import profile_path, read, write
 from history import DAYS30, revision
 from presenter import ConnectedMoon, apply_request, view
 from presets import SYSTEM
@@ -40,8 +40,8 @@ class RemoteHistory(Stand):
         c.host(SYSTEM, loaded=loaded(root))
         return c
 
-    def submit(self, state, action, **args):
-        req = dict(action=action, stamp=state["stamp"], generation=1, confirmed=True, **args)
+    def submit(self, state, action, *, confirmed=True, **args):
+        req = dict(action=action, stamp=state["stamp"], generation=1, confirmed=confirmed, **args)
         apply_request(self.a, 1, req)
 
     def grow(self, count):
@@ -81,6 +81,86 @@ class RemoteHistory(Stand):
         )
         self.moon.put(row["op"], row)
         return row
+
+    def rename_in_orca(self, *names):
+        self.seed([F])
+        path = profile_path(self.a.root, F, False)
+        old = read(path)
+        path.unlink()
+        for name in names:
+            write(
+                profile_path(self.a.root, "filament/" + name, False),
+                dict(old, name=name, filament_settings_id=[name]),
+            )
+        self.a.host(SYSTEM, loaded=loaded(self.a.root))
+        self.sync(self.a)
+        return view(self.a, 1, {})
+
+    def test_confirm_orca_rename_preserves_history_on_both_clients(self):
+        state = self.rename_in_orca("OV Plastic")
+        target = "filament/OV Plastic"
+        a = self.a
+        pid = a.by_key()[F]
+        head = a.h.latest(pid)
+        old = next(r for r in state["rows"] if r["key"] == F)
+        self.assertEqual(old["renameTarget"], target)
+        self.assertEqual(head["event"], "save")
+        self.assertTrue(old["missing"])
+        a.offer("new", "OV Plastic")
+        fields = dict(pid=pid, target=target, op=head["op"])
+        with self.assertRaises(ValueError):
+            self.submit(state, "link_rename", **fields, confirmed=False)
+        self.assertIn(F, a.by_key())
+        self.submit(state, "link_rename", **fields)
+        self.assertFalse(a.pending or a.queue or a.s["offers"])
+        self.assertEqual(a.by_key()[target], pid)
+        self.assertEqual(a.h.latest(pid)["parents"], [head["op"]])
+        self.assertEqual(a.h.latest(pid)["event"], "rename")
+        for client in (self.restart(a), self.restart(self.b)):
+            self.assertEqual(client.by_key()[target], pid)
+            self.assertNotIn(F, loaded(client.root))
+            self.assertEqual(len(client.h.versions(pid)), 2)
+
+    def test_renamed_copy_must_be_unique_unchanged_and_loaded(self):
+        state = self.rename_in_orca("One", "Two")
+        pid = self.a.by_key()[F]
+        target = "filament/One"
+        fields = dict(pid=pid, target=target, op=self.a.h.latest(pid)["op"])
+
+        def rejected(snapshot):
+            old = next(r for r in snapshot["rows"] if r["key"] == F)
+            self.assertIsNone(old["renameTarget"])
+            with self.assertRaises(ValueError):
+                self.submit(snapshot, "link_rename", **fields)
+            self.assertFalse(self.a.queue)
+            self.assertIn(F, self.a.by_key())
+
+        rejected(state)
+        profile_path(self.a.root, "filament/Two", False).unlink()
+        self.a.host(SYSTEM, loaded={})
+        self.sync(self.a)
+        rejected(view(self.a, 1, {}))
+        self.a.host(SYSTEM, loaded=loaded(self.a.root))
+        self.sync(self.a)
+        stale = view(self.a, 1, {})
+        edit(self.a, target, pressure_advance=["0.041"])
+        with self.assertRaisesRegex(ValueError, "Данные изменились"):
+            self.submit(stale, "link_rename", **fields)
+        rejected(view(self.a, 1, {}))
+
+    def test_rename_rechecks_peer_edit_before_confirmation(self):
+        state = self.rename_in_orca("OV Plastic")
+        pid = self.a.by_key()[F]
+        old = next(r for r in state["rows"] if r["key"] == F)
+        edit(self.b, F, pressure_advance=["0.042"])
+        self.sync(self.b)
+        with self.assertRaisesRegex(ValueError, "Данные изменились"):
+            self.submit(state, "link_rename", pid=pid, target=old["renameTarget"], op=old["ref"])
+        self.sync(self.a)
+        row = next(r for r in view(self.a, 1, {})["rows"] if r["key"] == F)
+        self.assertIsNone(row["renameTarget"])
+        self.assertIn(F, self.a.by_key())
+        self.assertFalse(self.a.queue)
 
     def test_restore_cannot_make_a_descendant_its_parent(self):
         parent = self.base("Parent")

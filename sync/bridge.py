@@ -57,6 +57,20 @@ def row_state(client, pid, queued, error, local, remote):
     return "local" if local else "remote"
 
 
+def pending_action(job):
+    if not job:
+        return None
+    if job["phase"] == "verify":
+        return "planVerify"
+    if job["phase"] == "written":
+        return "planFinish"
+    if job["data"] is None:
+        return "planRemove"
+    if job["dest"] != job["src"]:
+        return "planRename"
+    return "planUpdate" if job["before"] else "planNew"
+
+
 def view(c, generation):
     history = c.h
     local, issues = scan(c.root)
@@ -88,10 +102,12 @@ def view(c, generation):
             except ValueError as exc:
                 issues[k] = str(exc)
 
+    targets = c.rename_targets(local, issues)
     rows = []
     for k in sorted(local.keys() | issues.keys() | ids.keys() | remote.keys()):
         pid = ids.get(k)
         disk = local.get(k, {})
+        job = c.pending.get(pid)
         left = disk.get("payload")
         head, right = remote.get(k, ({}, None))
         error = c.errors.get(k) or issues.get(k)
@@ -107,6 +123,9 @@ def view(c, generation):
                 ref=head.get("op"),
                 history=pid or head.get("pid"),
                 missing=pid in c.missing,
+                renameTarget=targets.get(pid),
+                plan=pending_action(job),
+                destination=job["dest"] if job and job["dest"] != k else None,
                 at=max(head.get("at", 0), disk.get("modified", 0)) or None,
                 version=head.get("depth"),
             )

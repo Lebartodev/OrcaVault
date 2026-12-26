@@ -156,6 +156,37 @@ class Acceptance(Stand):
         self.assertIn(M, loaded(b.root))
         self.assertEqual([self.history().latest(i)["event"] for i in [f, m, p]], ["detach", "save", "drop"])
 
+    def test_pending_plan_describes_file_changes_and_verification(self):
+        from bridge import view
+
+        def plans(client):
+            return {r["key"]: r["plan"] for r in view(client, 1)["rows"] if r["pid"]}
+
+        a, b = self.a, self.b
+        keys = [F, M, P]
+        a.enroll(keys)
+        self.sync(a)
+        b.enroll(keys)
+        self.sync(b)
+        self.assertEqual(plans(b), dict.fromkeys([*keys, D], "planNew"))
+        self.sync(b, closed=True)
+        self.assertEqual(set(plans(b).values()), {"planVerify"})
+        b = self.client("B")
+        self.sync(b)
+        self.assertEqual(set(plans(b).values()), {None})
+        pid = a.by_key()[F]
+        a.rename(pid, "OV New", a.h.latest(pid)["op"], True)
+        self.sync(a)
+        profile_path(a.root, P, False).unlink()
+        edit(a, M, printable_height="272")
+        self.sync(a)
+        a.decide_remove([a.by_key()[P]], "drop", True)
+        self.sync(a)
+        self.sync(b)
+        self.assertEqual(plans(b), {F: "planRename", P: "planRemove", M: "planUpdate", D: None})
+        row = next(r for r in view(b, 1)["rows"] if r["key"] == F)
+        self.assertEqual(row["destination"], "filament/OV New")
+
     def test_T04_parent_identity_and_links(self):
         self.seed()
         a, b = self.a, self.b

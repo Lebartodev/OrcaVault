@@ -69,8 +69,12 @@ function tool(key,ic,fn){
 }
 function tag(key,cls,ic){return el('span','badge '+cls,ic&&icon(ic),t(key))}
 const statuses={same:['green','check'],different:['amber','compare'],remote:['blue','down'],local:['neutral','devices'],pending:['amber','clock'],queued:['blue','clock'],missing:['red','warning'],error:['red','warning'],conflict:['red','compare'],unverified:['neutral','connection']};
+function planLabel(row){
+ return t(row.plan)+(row.destination?' → '+nameOf(row.destination):'')
+}
 function status(row){
- const b=tag(row.state,...statuses[row.state]);if(row.error)b.title=translate(row.error);return b
+ const b=tag(row.state,...statuses[row.state]);if(row.error)b.title=translate(row.error);
+ return row.plan?box('plan',b,small(planLabel(row))):b
 }
 const tile=(ic,color='neutral')=>box('iconbox '+color,icon(ic));
 const kv=(k,v)=>box('kv',txt(t(k)),el('b','',v??'—'));
@@ -143,8 +147,10 @@ function receive({requestId:id,...msg}){
  document.querySelectorAll('[data-sync]').forEach(n=>n.disabled=!model.bound);
  document.querySelectorAll('[data-connect]').forEach(n=>n.disabled=false);
  if(msg.error){
-  const denied=info.native&&request==='connect'&&/HTTP (401|403)$/.test(msg.error);
-  toast(denied?t('authDenied'):translate(msg.error));
+  if(info.native&&request==='connect'&&settings){
+   settings.error=/HTTP (401|403)$/.test(msg.error)?'authDenied':msg.error;
+   render()
+  }else toast(translate(msg.error));
   if(!['status','hello'].includes(request))send('status');
   return
  }
@@ -199,14 +205,28 @@ function render(){
  if(model.bound){
   if(!model.online&&model.hasInventory)notice(t('lastInventory'));
   if(model.dirty)notice(t('dirty'));
+  if(!inventoryMissing()&&model.writeLimit){
+   const full=Object.values(model.errors).includes('Не хватает места для новой версии');
+   if(full||model.bytes>=model.writeLimit*.8)
+    notice(t(full?'capacityBlocked':'nearCapacity'),btn('settings','settings',()=>go('settings'),'flat'))
+  }
+  const missing=model.rows.filter(r=>r.missing);
+  const matches=missing.filter(r=>r.renameTarget);
+  for(const row of matches)notice(t('possibleRename')+' · '+renamePair(row),renameButton(row));
+  if(missing.length>matches.length)
+   notice(t('removeReason')+' · '+(missing.length-matches.length),btn('profiles','right',()=>filtered('missing'),'flat'));
   for(const [pid,r] of Object.entries(model.reviews||{}))
    notice(r.name+' · '+t('review_code'),btn('review_code','compare',()=>reviewCode(pid),'link',blocked()));
   if(model.pending)notice(t('pending')+' · '+model.pending+'. '+t('restart'),btn('profiles','right',()=>filtered('pending'),'flat'));
   for(const [id,name] of Object.entries(model.offers)){
    const list=model.rows.filter(r=>!r.pid&&nameOf(r.key)===name);
+   if(list.length===1&&matches.some(r=>r.renameTarget===list[0].key))continue;
    notice(t('offer')+' '+name+'?',list.length===1&&btn('enable','plus',()=>plan(list),'link'),btn('dismiss','close',()=>send('dismiss',{id}),'flat'))
   }
-  for(const [k,v] of Object.entries(model.errors))if(!model.rows.some(r=>r.key===k))notice(translate(k)+' · '+translate(v))
+  for(const [k,v] of Object.entries(model.errors)){
+   if(v==='networkPermission')notice(t('permissionSync'));
+   else if(!model.rows.some(r=>r.key===k))notice(translate(k)+' · '+translate(v))
+  }
  }
  const main=$('main');main.replaceChildren();$('detail').hidden=true;
  if(info.disabled){
@@ -260,11 +280,20 @@ function overview(main){
   devices.append(box('item',tile('devices'),box('flex',el('strong','',deviceName(id)),box('small muted',iso(d.at))),id===model.device&&small(t('thisPC'))))
  }
  if(!Object.keys(model.devices).length)devices.append(small(t('empty')));
- card('storage','storage',kv('data','≈ '+(model.bytes/1024).toLocaleString(locale(),{maximumFractionDigits:1})+' '+t('kb')),kv('revs',revisions().length),kv('recycle',model.trash.length))
+ const storage=card('storage','storage');
+ if(model.writeLimit){
+  const percent=Math.floor(100*model.bytes/model.writeLimit);
+  const bar=box(percent>=80?'amber':'green');bar.style.width=Math.min(percent,100)+'%';
+  const mib=bytes=>(bytes/1048576).toLocaleString(locale(),{maximumFractionDigits:2});
+  storage.append(kv('writeLimit',percent+'%'),box('track',bar),small(mib(model.bytes)+' / '+mib(model.writeLimit)+' '+t('mib')))
+ }else storage.append(kv('data',(model.bytes/1024).toLocaleString(locale(),{maximumFractionDigits:1})+' '+t('kb')));
+ storage.append(kv('revs',revisions().length),kv('recycle',model.trash.length))
 }
 function matchState(r,s){
  if(!s)return true;
- if(s==='error')return ['error','missing'].includes(r.state);
+ if(s==='error')return !!r.error||['error','missing'].includes(r.state);
+ if(s==='pending')return !!r.plan||r.state===s;
+ if(s==='missing')return !!r.missing;
  return r.state===s
 }
 function filteredRows(){
@@ -398,6 +427,7 @@ function showDetail(){
   if(!content.children.length)content.append(empty(diff?'noDiff':'noMatch','search'))
  }
  const tools=box('wrap');
+ if(row.renameTarget)tools.append(renameButton(row));
  if(row.missing)tools.append(btn('keep',null,()=>removePlan([row],'keep'),'',blocked()),btn('drop',null,()=>removePlan([row],'drop'),'danger',blocked()));
  if(model.conflicts[row.pid])tools.append(btn('resolve','compare',()=>resolve(row),'primary',blocked()));
  if(model.reviews?.[row.pid])tools.append(btn('review_code','compare',()=>reviewCode(row.pid),'primary',blocked()));
@@ -507,6 +537,15 @@ function removePlan(rows,action,mass=false){
  for(const r of rows)body.append(box('row',icon(kindOf(r.key)),txt(nameOf(r.key),'break')));
  const fields=action==='remove_remote'?{pid:rows[0].history,op:rows[0].ref}:{pids:rows.map(r=>r.pid),expected:Object.fromEntries(rows.map(r=>[r.pid,r.ref]))};
  ask(t(action==='remove_remote'?'remove':action),body,()=>approve(action,fields),!keep)
+}
+function renamePair(row){
+ return t(kindOf(row.key))+' · '+nameOf(row.key)+' → '+nameOf(row.renameTarget)
+}
+function renameButton(row){
+ return btn('linkRename','link',()=>{
+  ask(t('linkRename'),box('stack',el('b','break',renamePair(row)),small(t('linkRenameNote'))),
+   ()=>approve('link_rename',{pid:row.pid,op:row.ref,target:row.renameTarget}))
+ },'flat',blocked())
 }
 function rename(row){
  const n=input('newName',nameOf(row.key));n.maxLength=180;
@@ -626,7 +665,14 @@ function nativeConnection(){
  const secret=input('credential','','password');
  secret.autocomplete='off';secret.spellcheck=false;secret.maxLength=4096;
  const field=label('credential',secret),hint=small('');
- const auth=picker('auth',['trusted','api-key','jwt'],settings.auth||model.auth||'trusted',update);
+ const issue=box('notice');issue.setAttribute('role','alert');
+ const auth=picker('auth',['trusted','api-key','jwt'],settings.auth||model.auth||'trusted',value=>{
+  settings.auth=value;clearIssue();update()
+ });
+ function clearIssue(){
+  delete settings.error;issue.hidden=true;issue.replaceChildren();
+  submit.replaceChildren(icon('connection'),txt(t('connect')))
+ }
  function update(){
   secret.value='';field.hidden=auth.value==='trusted';
   hint.replaceChildren(t(field.hidden?'profileChoice':'sessionOnly'))
@@ -644,15 +690,19 @@ function nativeConnection(){
    credentials.secret=secret.value;secret.value=''
   }
   settings.address=address;settings.auth=auth.value;
+  clearIssue();
   connecting={active:info.active,address,mode,auth:auth.value};
   send('connect',{...connecting,...credentials})
  }
- addr.oninput=()=>{secret.value=''};
+ addr.oninput=()=>{secret.value='';clearIssue()};
+ secret.oninput=clearIssue;
  secret.onkeydown=e=>{if(e.key==='Escape')secret.value=''};
- const submit=btn('connect','connection',connect,'primary',busy);
+ const submit=btn(settings.error?'retry':'connect','connection',connect,'primary',busy);
+ issue.hidden=!settings.error;
+ if(settings.error)issue.append(icon('warning'),txt(translate(settings.error),'flex'));
  submit.dataset.connect='';update();
  card.append(small(t(detected?'host':'manual')+' · '+info.active),
-  box('wrap',label('address',addr),label('auth',auth),field),box('wrap',submit,hint));
+  box('wrap',label('address',addr),label('auth',auth),field),issue,box('wrap',submit,hint));
  return card
 }
 function legacyConnection(){

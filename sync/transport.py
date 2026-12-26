@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+import zlib
 from contextlib import closing, contextmanager, nullcontext
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from urllib.parse import urlencode, urlsplit
@@ -26,6 +27,24 @@ class Offline(Exception):
 
 class MissingItem(ValueError):
     pass
+
+
+def response_body(response):
+    data = response.read(MAX_RESPONSE + 1)
+    require(len(data) <= MAX_RESPONSE, "Превышен размер ответа")
+    encoding = response.getheader("Content-Encoding", "identity").strip().lower()
+    if encoding == "identity":
+        return data
+    require(encoding == "gzip", "Неверный ответ БД")
+    # Ограничиваем объём при распаковке, до разбора JSON. Принимаем один целый поток.
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        body = decoder.decompress(data, MAX_RESPONSE + 1)
+    except zlib.error:
+        raise ValueError("Неверный ответ БД") from None
+    require(len(body) <= MAX_RESPONSE, "Превышен размер ответа")
+    require(decoder.eof and not decoder.unused_data, "Неверный ответ БД")
+    return body
 
 
 class Moon:
@@ -63,11 +82,15 @@ class Moon:
         message = error.get("message")
         if not isinstance(message, str):
             return False
+        # При чтении отдельного ключа сервер может сообщить об отсутствии всего пространства.
+        ns = rf"""['"]?{self.namespace}['"]?"""
+        pattern = (
+            rf"(?:namespace {ns} (?:not found|does not exist|not registered)|unknown namespace:? {ns})[.]?"
+        )
+        if re.fullmatch(pattern, message.strip(), re.I):
+            return True
         if key is None:
-            # Для создания БД принимается только явное отсутствие всего namespace.
-            ns = rf"""['"]?{self.namespace}['"]?"""
-            pattern = rf"(?:namespace {ns} (?:not found|does not exist|not registered)|unknown namespace:? {ns})[.]?"
-            return bool(re.fullmatch(pattern, message.strip(), re.I))
+            return False
         return bool(
             re.search(rf"\b{self.namespace}\b", message)
             and re.search(rf"\b{key}\b", message)
@@ -89,6 +112,8 @@ class Moon:
             path += "?" + urlencode(params)
         conn = (HTTPSConnection if self.secure else HTTPConnection)(self.host, self.port, timeout=5)
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if method == "GET" and key is None:
+            headers["Accept-Encoding"] = "gzip"
         if self.auth:
             headers.update(self.auth)
         try:
@@ -97,8 +122,7 @@ class Moon:
             if res.status in (408, 429) or res.status >= 500:
                 raise Offline()
             require(res.status in (200, 404), f"Доступ к БД · HTTP {res.status}")
-            data = res.read(MAX_RESPONSE + 1)
-            require(len(data) <= MAX_RESPONSE, "Превышен размер ответа")
+            data = response_body(res)
             try:
                 reply = json.loads(data, object_pairs_hook=unique_fields)
             except (ValueError, RecursionError):

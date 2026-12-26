@@ -12,7 +12,7 @@ from uuid import uuid4
 from files import profile_path, read, write
 from native_service import NativeService
 from presets import SYSTEM
-from transport import Offline, RemoteMoon
+from transport import MAX_INVENTORY_WRITE, Offline, RemoteMoon
 
 from .fixtures import prepare
 from .simulator import initialize, stand
@@ -53,6 +53,40 @@ class NativeConnection(TestCase):
 
     def connect(self, **fields):
         return self.call("connect", **({"mode": "orca", "address": self.host["address"]} | fields))
+
+    def test_connect_downloads_existing_inventory_once_and_reports_its_size(self):
+        state = self.connect()
+        self.assertEqual(len(self.server.inventories), 1)
+        self.assertEqual(state["bytes"], self.server.inventories[-1][1])
+        self.assertEqual(state["writeLimit"], MAX_INVENTORY_WRITE)
+        self.call()
+        self.assertEqual(len(self.server.inventories), 1)
+        self.call("manual")
+        self.assertEqual(len(self.server.inventories), 2)
+
+    def test_missing_namespace_for_meta_still_needs_full_check(self):
+        _, server, url = self.endpoint(empty=True)
+        self.host["address"] = url
+        with patch("transport.HTTPConnection") as conn:
+            reply = conn.return_value.getresponse.return_value
+            reply.status = 404
+            reply.getheader.return_value = "identity"
+            reply.read.return_value = b'{"error":{"code":404,"message":"Namespace orcavault not found"}}'
+            self.assertTrue(self.connect()["createRequired"])
+            paths = [call.args[1] for call in conn.return_value.request.call_args_list]
+            self.assertEqual(len(paths), 2)
+            self.assertIn("key=meta", paths[0])
+            self.assertNotIn("key=", paths[1])
+        self.assertFalse(server.posts)
+
+    def test_discovery_does_not_save_unverified_metadata(self):
+        for inventory in ({}, {"meta": {"schema": 2, "vault": uuid4().hex}}):
+            with patch.object(RemoteMoon, "request", return_value=inventory), self.assertRaises(ValueError):
+                self.connect()
+            self.assertFalse((self.root / "bindings.json").exists())
+            self.assertFalse(self.server.posts)
+        self.server.compress = True
+        self.assertTrue(self.connect()["online"])
 
     def test_select_and_resume_only_after_host_confirmation(self):
         first = self.call()
@@ -243,6 +277,7 @@ class NativeConnection(TestCase):
         with patch("transport.HTTPConnection") as conn:
             reply = conn.return_value.getresponse.return_value
             reply.status = 404
+            reply.getheader.return_value = "identity"
             reply.read.return_value = b'{"error":{"code":404,"message":"Access policy not found"}}'
             with self.assertRaises(ValueError):
                 self.connect()
@@ -309,6 +344,21 @@ class NativeConnection(TestCase):
         self.assertTrue(offline["hasInventory"])
         self.assertEqual(offline["queued"], 0)
         self.assertEqual(offline["errors"]["HTTP"], "Нет связи с Moonraker")
+
+    def test_saved_connection_waits_for_explicit_retry_after_permission_prompt(self):
+        self.connect()
+        self.start()
+        with patch(
+            "transport.HTTPConnection.request", side_effect=PermissionError("audit permission required")
+        ) as send:
+            offline = self.call()
+            self.assertFalse(offline["online"])
+            self.assertIn("networkPermission", offline["errors"].values())
+            self.service.router.active.s["retry"] = 1
+            self.service.tick()
+            self.service.event("one", "PresetSaved", "OV Spare", "overwrite", self.host)
+            self.assertEqual(send.call_count, 1)
+        self.assertTrue(self.call("manual")["online"])
 
     def test_denial_offline_and_stale_host_are_not_bindings(self):
         self.server.denied = True

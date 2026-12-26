@@ -174,6 +174,19 @@ class NativeRuntime(TestCase):
         worker.start(self.host["accounts"])
         return worker
 
+    def test_network_permission_is_distinct_from_an_outage(self):
+        worker = self.start_stand()
+        with patch(
+            "transport.HTTPConnection.request", side_effect=PermissionError("audit permission required")
+        ):
+            worker.submit(dict(action="connect", requestId=1), self.host)
+            _, result = worker.outbox.get(timeout=5)
+        self.assertEqual(result["error"], "networkPermission")
+        self.assertFalse((self.root / "bindings.json").exists())
+        self.assertFalse(self.server.posts)
+        worker.submit(dict(action="connect", requestId=2), self.host)
+        self.assertTrue(worker.outbox.get(timeout=5)[1]["online"])
+
     def test_page_and_events_share_a_single_worker(self):
         worker = self.start_stand()
         other = dict(self.host, accounts={self.data / "user/5"})

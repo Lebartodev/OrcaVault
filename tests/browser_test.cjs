@@ -210,6 +210,35 @@ async function run(){
   await nav('Profiles');assert.equal(await loc('#profiles input:checked').count(),before);
   await loc('[data-key="process/OV Draft"] input').click();await click('Confirm','#dialog');await idle();
   assert.match(await loc('[data-key="process/OV Draft"]').innerText(),/Pending restart/);
+  assert.match(await loc('[data-key="process/OV Draft"] .plan').innerText(),/Create file/);
+  // Имитируем первый диалог сетевого доступа в Pages, без реального сетевого узла.
+  await p.evaluate(()=>{
+   const state={...model,writeLimit:15.5*1024*1024,bytes:13*1024*1024,detected:"",auth:"trusted"};
+   const start={active:info.active,detected:"",auth:"trusted",bound:false,language:"en"};
+   let attempts=0;
+   orca.postMessage=req=>{
+    if(req.action==='poll'||req.action==='observe')return;
+    if(req.action==='connect')attempts++;
+    const reply=attempts>=2?state:req.action==='connect'?{error:'networkPermission'}:start;
+    queueMicrotask(()=>receive({...reply,requestId:req.requestId}))
+   };
+   receive({hello:true,native:true,installed:true,...start})
+  });
+  await loc('#main input[type=text]').fill('lab.local:7125');
+  await click('Connect');
+  await loc('#main [role=alert]').waitFor();
+  await p.waitForTimeout(5800);
+  assert.match(await loc('#main [role=alert]').innerText(),/Orca blocked network access/);
+  assert.equal(await loc('#main input[type=text]').inputValue(),'http://lab.local:7125');
+  await shot('07-permission');
+  await click('Retry');
+  await loc('.storage').waitFor();
+  assert.match(await loc('.storage').innerText(),/83%/);
+  assert.match(await loc('#alerts').innerText(),/80%/);
+  assert.equal(await loc('#main [role=alert]').count(),0);
+  await shot('08-budget');
+  await click('Settings','#alerts');
+  await loc('select[aria-label="Versions per profile"]').waitFor();
   assert.deepEqual(errors,[]);
   console.log('T09 OK · two vaults, separate history, selection and trash. Browser',browser.version());
  }finally{

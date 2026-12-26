@@ -28,6 +28,14 @@ def label(row):
     return key(row["kind"], row["name"])
 
 
+def renamed(kind, data, name):
+    payload = dict(data, name=name)
+    field = IDS[kind]
+    if field in payload:
+        payload[field] = [name] if isinstance(payload[field], list) else name
+    return payload
+
+
 def protected_parent(job, protected):
     name = job["src"]
     return name.casefold() in protected or (job["folder"] and name.split("/")[0] in protected)
@@ -121,6 +129,11 @@ class Client:
         self.log("Добавить новый профиль?", name, True)
         self.commit()
 
+    def clear_offer(self, k):
+        for event_id, name in list(self.s["offers"].items()):
+            if k.split("/")[1] == name:
+                del self.s["offers"][event_id]
+
     def queue_row(self, row, saved=None, *, source=None):
         job = dict(row=row, saved=saved, attempts=0, status="waiting")
         if source:
@@ -195,9 +208,7 @@ class Client:
             self.links[pid] = link
             if pid in self.s["hidden"]:
                 self.s["hidden"].remove(pid)
-            for event_id, name in list(self.s["offers"].items()):
-                if link["key"].split("/")[1] == name:
-                    del self.s["offers"][event_id]
+            self.clear_offer(link["key"])
             self.log("Включён обмен", link["key"])
         self.commit()
 
@@ -433,6 +444,63 @@ class Client:
                 )
         self.commit("outbox_commit" if rows else None)
 
+    def rename_targets(self, local, bad):
+        """Только однозначные пары обычных профилей с неизменными параметрами."""
+        h = self.h
+        if not self.missing or not self.online or not h or h.errors or self.queue or not self.loaded:
+            return {}
+
+        def signature(kind, payload):
+            return kind, digest(renamed(kind, payload, ""))
+
+        occupied = h.names.keys() | {k.casefold() for k in self.by_key()}
+        copies, sources = {}, {}
+        for k, item in local.items():
+            if k in bad or k.casefold() in occupied or item["base_dir"] or self.loaded.get(k) is not False:
+                continue
+            kind = k.split("/")[0]
+            copies.setdefault(signature(kind, item["payload"]), []).append(k)
+        for pid, k in self.missing.items():
+            head = h.latest(pid)
+            link = self.links[pid]
+            if (
+                k in local
+                or k in bad
+                or k in self.loaded
+                or pid in self.pending
+                or not head
+                or not head["payload"]
+                or head["folder"]
+                or "replace" in link
+                or not same(head, link["base"])
+                or not same(head["payload"], link["content"])
+                or self.dependents(pid, h)
+            ):
+                continue
+            sources.setdefault(signature(head["kind"], head["payload"]), []).append(pid)
+        return {
+            ids[0]: copies[sig][0]
+            for sig, ids in sources.items()
+            if len(ids) == 1 and len(copies.get(sig, [])) == 1
+        }
+
+    def link_rename(self, pid, target, expected, local, bad):
+        """Подтверждённое переименование в Orca. Сам локальный файл уже на месте."""
+        require(
+            pid in self.missing and target and self.rename_targets(local, bad).get(pid) == target,
+            "Обновите список перед переименованием",
+        )
+        head = self.h.latest(pid)
+        require(head["op"] == expected, "Обновите список перед переименованием")
+        payload = local[target]["payload"]
+        row = revision(
+            self.vault, pid, self.device, self.clock(), "rename", head["kind"], payload, [head], head["dep"]
+        )
+        self.links[pid]["key"] = target
+        self.clear_offer(target)
+        self.queue_row(row, payload)
+        self.commit("outbox_commit")
+
     def rename(self, pid, name, expected, confirmed=False):
         require(confirmed and not self.dirty, "Подтвердите переименование")
         h = self.inventory()
@@ -458,9 +526,7 @@ class Client:
             ),
             "Проверьте зависимые профили и локальные правки",
         )
-        payload = dict(row["payload"], name=name)
-        if IDS[kind] in payload:
-            payload[IDS[kind]] = [name] if isinstance(payload[IDS[kind]], list) else name
+        payload = renamed(kind, row["payload"], name)
         self.queue_row(
             revision(
                 self.vault,

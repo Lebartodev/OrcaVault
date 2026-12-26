@@ -6,7 +6,7 @@ from files import checked, read, write
 from presenter import ConnectedMoon, execute
 from presets import key, require, uid
 from scheduler import Scheduler
-from transport import MissingItem, RemoteMoon
+from transport import MissingItem, Offline, RemoteMoon
 
 NATIVE_CHANGED = "Подключение сменилось"
 NATIVE_ADDRESS = "Адрес не совпадает с активным принтером"
@@ -21,24 +21,42 @@ class _NativeMoon(ConnectedMoon):
     def __init__(self, address, vault, device, changed, **credentials):
         super().__init__(address, vault, device, **credentials)
         self.changed = changed
+        self.permission_pending = False
+        self.initial = None
 
     def _exchange(self, method, key=None, value=None):
         require(not self.changed(), NATIVE_CHANGED)
-        return super()._exchange(method, key, value)
+        # Orca отклоняет запрос из потока до ответа на диалог. Не повторять его по таймеру.
+        require(not self.permission_pending, "networkPermission")
+        try:
+            return super()._exchange(method, key, value)
+        except Offline as exc:
+            if not isinstance(exc.__cause__, PermissionError):
+                raise
+            self.permission_pending = True
+            raise ValueError("networkPermission") from None
+
+    def fetch_inventory(self):
+        # Снимок действует только для первой сверки внутри того же вызова connect.
+        if self.initial is None:
+            return super().fetch_inventory()
+        db, self.initial = self.initial, None
+        return db
 
     def discover(self):
         if self.vault:
             return self.identify()
-        # Отсутствие одного ключа meta не означает отсутствия всего пространства.
+        # Проверяем UUID и полный ответ до сохранения привязки и первой записи.
         try:
-            inventory = self.request("GET")
+            self.vault = self.identify()
         except MissingItem:
+            try:
+                inventory = self.request("GET")
+            except MissingItem:
+                return None
+            require(inventory == {}, NATIVE_VAULT)
             return None
-        if inventory == {}:
-            return None
-        require(isinstance(inventory, dict) and "meta" in inventory, NATIVE_VAULT)
-        self.vault = self.identify()
-        require(inventory["meta"] == {"schema": 2, "vault": self.vault}, NATIVE_VAULT)
+        self.initial = self.fetch_inventory()
         return self.vault
 
 
@@ -129,11 +147,14 @@ class NativeService:
             write(self.path, updated)
             self.bindings = updated
         router.moons[vault] = moon
-        return execute(
-            router,
-            dict(action="connect", mode=mode, slot=vault),
-            dict(host, slot=vault if detected else None),
-        )
+        try:
+            return execute(
+                router,
+                dict(action="connect", mode=mode, slot=vault),
+                dict(host, slot=vault if detected else None),
+            )
+        finally:
+            moon.initial = None
 
     def _resume(self, host, vault):
         router = self.router
@@ -153,6 +174,8 @@ class NativeService:
         else:
             # Вкладка приостанавливает опрос на время диалога создания.
             self.confirmation = None
+            if req["action"] == "manual" and vault in self.router.moons:
+                self.router.moons[vault].permission_pending = False
             self._resume(host, vault)
             slot = vault if host["address"] and self.router.active else None
             result = execute(self.router, req, dict(host, slot=slot))

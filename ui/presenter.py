@@ -1,6 +1,5 @@
 """Дополнение к снимку активного клиента. Сеть и диск остаются в исполнителе."""
 
-import json
 import time
 
 from bridge import check_plan
@@ -10,7 +9,7 @@ from files import read, scan, write
 from history import revision
 from presets import FIELDS, SYSTEM, commands, require, uid
 from rules import same
-from transport import Offline, RemoteMoon
+from transport import MAX_INVENTORY_WRITE, Offline, RemoteMoon
 
 
 class Presence:
@@ -19,17 +18,19 @@ class Presence:
     def setup(self, name, device):
         self.name = name
         self.device = device
-        self.devices, self.size, self.sent_at = {}, 0, 0
+        self.devices, self.sent_at = {}, 0
+
+    def fetch_inventory(self):
+        return super().inventory()
 
     def inventory(self):
-        db = super().inventory()
+        db = self.fetch_inventory()
         now = int(time.time())
         if now >= self.sent_at + 60:
             k = "device_" + uid(self.device())
             db[k] = dict(name=self.name, at=now)
             self.put(k, db[k])
             self.sent_at = now
-        self.size = len(json.dumps(db, ensure_ascii=False, separators=(",", ":")).encode())
         self.devices = {uid(k[7:]): db.pop(k) for k in list(db) if k.startswith("device_")}
         require(
             all(
@@ -75,7 +76,8 @@ def view(c, generation, host):
     state.update(
         devices=c.moon.devices,
         device=c.device,
-        bytes=c.moon.size,
+        bytes=c.moon.inventory_bytes,
+        writeLimit=MAX_INVENTORY_WRITE if isinstance(c.moon, RemoteMoon) else None,
         address=c.moon.address,
         reviews=c.reviews,
         compact=c.moon.can_compact or bool(c.h and c.h.cleanup_enabled),
@@ -190,6 +192,8 @@ def change_profile(c, req, local, issues):
             c.commit()
         case "drop" | "detach" | "keep":
             c.decide_remove(req["pids"], req["action"], True, req["expected"])
+        case "link_rename":
+            c.link_rename(req["pid"], req["target"], req["op"], local, issues)
         case "rename":
             c.rename(req["pid"], req["name"], req["op"], True)
         case "resolve":

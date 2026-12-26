@@ -1,5 +1,6 @@
 """Проверка внешнего транспорта на раздельных loopback БД."""
 
+import gzip
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -26,6 +27,37 @@ class Remote(TestCase):
 
     def endpoint(self, vault):
         return self.enterContext(stand(self.home, vault, namespace="orcavault"))[1]
+
+    def test_negotiated_compression_accounts_for_decoded_size(self):
+        moon = RemoteMoon(self.address, self.vault, writable=True)
+        moon.put(uuid4().hex, {"notes": "x" * 8000})
+        plain = moon.inventory()
+        size = moon.inventory_bytes
+        self.server.compress = True
+        self.assertEqual(moon.inventory(), plain)
+        self.assertEqual(moon.inventory_bytes, size)
+        encoding, wire = self.server.inventories[-1]
+        self.assertEqual(encoding, "gzip")
+        self.assertLess(wire, size // 2)
+        with patch("transport.MAX_RESPONSE", size - 1), self.assertRaisesRegex(ValueError, "размер"):
+            moon.inventory()
+
+    def test_rejects_truncated_overlong_and_unknown_encodings(self):
+        data = b'{"result":{"namespace":"orcavault","key":null,"value":{}}}'
+        packed = gzip.compress(data)
+        for encoding, body in (
+            ("gzip", packed[:-1]),
+            ("gzip", packed + gzip.compress(b" " * 2048)),
+            ("gzip", data),
+            ("br", data),
+            ("identity", data + b" " * 2048),
+        ):
+            with self.subTest(encoding=encoding, size=len(body)), patch("transport.HTTPConnection") as conn:
+                reply = conn.return_value.getresponse.return_value
+                reply.status, reply.read.return_value = 200, body
+                reply.getheader.return_value = encoding
+                with patch("transport.MAX_RESPONSE", 1024), self.assertRaises(ValueError):
+                    RemoteMoon(self.address).request("GET")
 
     def test_only_empty_vault_can_be_initialized(self):
         identifier = uuid4().hex
@@ -85,6 +117,7 @@ class Remote(TestCase):
         ]:
             with self.subTest(status=status), patch("transport.HTTPConnection") as conn:
                 reply = conn.return_value.getresponse.return_value
+                reply.getheader.return_value = "identity"
                 reply.status, reply.read.return_value = status, body
                 with self.assertRaises(ValueError):
                     RemoteMoon(self.address, writable=True).initialize(confirmed=True)

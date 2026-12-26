@@ -176,9 +176,9 @@ assert.equal(sent.pop().action,"hello");
 ctx.receive(hello);
 const ready={bound:false,active:"A",detected:"",auth:"jwt",address:"https://lab.invalid"};
 respond(sent.pop(),ready);
-const [addr,token]=main.find("input");
+const [addr]=main.find("input");
 assert.equal(addr.value,ready.address);
-token.value="synthetic";
+main.find("input")[1].value="synthetic";
 main.find("button")[0].onclick();
 const attempt=sent.pop();
 assert.equal(attempt.auth,"jwt");
@@ -189,7 +189,7 @@ const empty={createRequired:true,address:ready.address,active:"A"};
 respond(attempt,empty);
 assert.equal(dialog.open,false);
 respond(recovery,ready);
-token.value="synthetic";
+main.find("input")[1].value="synthetic";
 main.find("button")[0].onclick();
 ctx.Date={now:()=>1000};
 respond(sent.pop(),empty);
@@ -197,7 +197,7 @@ ctx.Date.now=()=>61000;
 dialog.find("footer")[0].find("button")[1].onclick();
 assert.deepEqual(sent.map(r=>r.action),["status"],"Expired confirmation must only clear the session credential");
 respond(sent.pop(),ready);
-token.value="synthetic";
+main.find("input")[1].value="synthetic";
 main.find("button")[0].onclick();
 respond(sent.pop(),empty);
 dialog.find("footer")[0].find("button")[1].onclick();
@@ -207,6 +207,42 @@ delete ctx.Date;
 assert.equal(confirmed.create,true);assert.equal(confirmed.auth,"jwt");
 assert.ok(!("secret" in confirmed),"Do not retain or resend a token after confirmation");
 console.log("Native bootstrap retry, credentials and timeouts OK");
+
+// Подсказка остаётся в форме после таймера, опроса и смены раздела.
+for(const language of ["ru","en"]){
+ ctx.language=language;
+ const labels=ctx.messages[language];
+ run('busy=false;reset();section="overview";lang=language;info={native:true,active:"A",detected:""};model={bound:false,auth:"trusted"};render()');
+ const text=node=>node.find().flatMap(n=>n.children).filter(s=>typeof s==="string");
+ const address=main.find("input")[0];
+ address.value="lab.local:7125";address.oninput();
+ main.find("button")[0].onclick();
+ respond(sent.pop(),{error:"networkPermission"});
+ feedback.hidden=true;
+ const status=sent.pop();
+ assert.equal(status.action,"status");
+ respond(status,{bound:false,active:"A",detected:"",auth:"trusted"});
+ run('go("settings");go("overview")');
+ assert.ok(text(main).includes(labels.networkPermission),"Permission guidance stays visible after status");
+ assert.equal(main.find("input")[0].value,"http://lab.local:7125");
+ assert.ok(text(main).includes(labels.retry));
+ assert.ok(!labels.networkPermission.includes(labels.sync),"New connections cannot use Sync yet");
+ assert.equal(sent.length,0);
+ main.find("button")[0].onclick();
+ const second=sent.pop();
+ assert.equal(second.address,"http://lab.local:7125");assert.equal(second.create,undefined);
+ respond(second,{error:"Доступ к БД · HTTP 401"});
+ respond(sent.pop(),{bound:false,active:"A",detected:"",auth:"trusted"});
+ assert.ok(text(main).includes(labels.authDenied));
+ assert.ok(!text(main).includes(labels.networkPermission));
+ main.find("input")[0].oninput();
+ assert.ok(!text(main).includes(labels.authDenied));
+ run('send("status")');
+ respond(sent.pop(),{bound:false,active:"B",detected:"",auth:"trusted"});
+ assert.equal(main.find("input")[0].value,"");
+ assert.ok(!text(main).includes(labels.retry));
+ console.log(language,"persistent permission guidance and explicit retry OK");
+}
 
 // При автоподключении hello приходит до первого снимка хранилища.
 run('render=()=>{};busy=false;reset();model={bound:false};nativeConnection()');
@@ -277,4 +313,52 @@ for(const language of ["ru","en"]){
  assert.equal(apply(),labels.limitConfirm);
  dialog.close();
  console.log(language,"cleanup opt-in and cancel OK");
+}
+
+ctx.render=renderView;
+for(const language of ["ru","en"]){
+ ctx.language=language;
+ const labels=ctx.messages[language];
+ run(`reset();busy=false;section="overview";lang=language;info={native:true,active:"A"};model={
+  bound:true,online:true,hasInventory:true,rows:[],offers:{},errors:{},versions:{},devices:{},trash:[],
+  bytes:799,writeLimit:1000,limit:25,queued:0,vault:"one",address:"http://lab.local"
+ };render()`);
+ const alerts=()=>elements.alerts.find().flatMap(n=>n.children).filter(s=>typeof s==="string").join(" ");
+ assert.equal(alerts(),"");
+ run('model.errors={HTTP:"networkPermission"};model.online=false;render()');
+ assert.ok(alerts().includes(labels.permissionSync)&&alerts().includes(labels.sync));
+ run('model.errors={};model.online=true;model.bytes=800;render()');
+ assert.ok(alerts().includes(labels.nearCapacity),"Warn from 80% of the write budget");
+ assert.ok(main.find().some(n=>n.children.includes("80%")));
+ run('model.bytes=750;model.errors={file:"Не хватает места для новой версии"};render()');
+ assert.ok(alerts().includes(labels.capacityBlocked));
+ run('model.hasInventory=false;model.bytes=995;model.errors={};render()');
+ assert.equal(alerts(),"");
+ run('model.hasInventory=true;model.bytes=0;model.rows=[{key:"process/Old",state:"missing",missing:true}];render()');
+ assert.ok(alerts().includes(labels.removeReason));
+ assert.ok(run('matchState({state:"error",plan:"planUpdate"},"pending")'));
+ assert.ok(run('matchState({state:"queued",error:"limit"},"error")'));
+ const plan=run('planLabel({plan:"planRename",destination:"process/Target"})');
+ assert.ok(plan.includes(labels.planRename)&&plan.includes("Target"));
+ console.log(language,"capacity, missing files and pending plan OK");
+}
+
+for(const language of ["ru","en"]){
+ ctx.language=language;
+ const labels=ctx.messages[language];
+ run(`lang=language;busy=false;model.stamp="seen";model.generation=3;
+ model.rows=[{key:"filament/Old",state:"missing",missing:true,pid:"pid",ref:"head",renameTarget:"filament/New"},{key:"filament/New"}];
+ model.offers={event:"New"};render()`);
+ const action=()=>elements.alerts.find("button").find(b=>b.find("span").some(s=>s.children.includes(labels.linkRename)));
+ assert.ok(action(),"A matching local copy needs a rename decision");
+ assert.ok(!elements.alerts.find("span").some(s=>s.children.includes(labels.enable)));
+ action().onclick();
+ dialog.find("footer")[0].find("button")[0].onclick();
+ assert.equal(sent.length,0);
+ action().onclick();
+ dialog.find("footer")[0].find("button")[1].onclick();
+ const {requestId,...link}=sent.pop();
+ assert.ok(Number.isInteger(requestId));
+ assert.deepEqual(link,{action:"link_rename",pid:"pid",op:"head",target:"filament/New",generation:3,stamp:"seen",confirmed:true});
+ console.log(language,"confirm or cancel a local rename OK");
 }

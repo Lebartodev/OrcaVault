@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from threading import Barrier, Thread
+from threading import Barrier
 from time import perf_counter
 from uuid import uuid4
 
@@ -17,7 +17,7 @@ from presets import SYSTEM
 from transport import RemoteMoon
 
 from .fixtures import fixture
-from .simulator import Handler, initialize
+from .simulator import initialize, stand
 
 
 def check(ok, message):
@@ -45,27 +45,13 @@ class LoadServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def stand(base, vault):
-    with LoadServer(("127.0.0.1", 0), Handler) as server:
-        server.path = base / (vault + ".db")
-        server.namespace, server.auth, server.posts = "orcavault", None, []
-        server.offline = server.denied = server.lose_reply = False
-        worker = Thread(target=server.serve_forever, args=(0.04,), daemon=True)
-        worker.start()
-        try:
-            yield server
-        finally:
-            server.shutdown()
-            worker.join()
-
-
-@contextmanager
 def laboratory(count):
     with tempfile.TemporaryDirectory(prefix="ov-load-") as tmp:
         base = Path(tmp).resolve()
         vault = uuid4().hex
         initialize(base, vault)
-        with stand(base, vault) as server:
+        with stand(base, vault, namespace="orcavault", server_class=LoadServer) as (_, server):
+            server.compress = True
             address = f"http://127.0.0.1:{server.server_port}"
             clients = []
             for i in range(count):

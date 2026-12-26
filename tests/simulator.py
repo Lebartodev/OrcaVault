@@ -1,5 +1,6 @@
 """Тестовая БД на loopback. Реализует замену значения ключа без CAS."""
 
+import gzip
 import json
 import re
 import sqlite3
@@ -89,7 +90,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             body = json.dumps(dict(result=dict(namespace=server.namespace, key=key, value=value))).encode()
+            if self.command == "GET" and key is None:
+                if server.compress and "gzip" in self.headers.get("Accept-Encoding", ""):
+                    body = gzip.compress(body)
+                    encoding = "gzip"
+                else:
+                    encoding = "identity"
+                server.inventories.append((encoding, len(body)))
+            else:
+                encoding = "identity"
             self.send_response(200)
+            self.send_header("Content-Encoding", encoding)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -101,14 +112,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def stand(directory, vault, port=0, *, namespace=NS, auth=None):
+def stand(directory, vault, port=0, *, namespace=NS, auth=None, server_class=HTTPServer):
     path = directory / (vault + ".db")
     if not path.is_file():
         raise FileNotFoundError("Нет БД стенда")
-    with HTTPServer(("127.0.0.1", port), Handler) as server:
+    with server_class(("127.0.0.1", port), Handler) as server:
         server.path = path
         server.namespace, server.auth = namespace, auth
-        server.posts = []
+        server.posts, server.inventories = [], []
+        server.compress = False
         server.offline = server.lose_reply = server.denied = False
         worker = Thread(target=server.serve_forever, args=(0.04,), daemon=True)
         worker.start()
