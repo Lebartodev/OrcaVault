@@ -1,0 +1,182 @@
+"""Подключение и синхронизация в одном фоновом исполнителе, без объектов Host."""
+
+import time
+
+from files import checked, read, write
+from presenter import ConnectedMoon, execute
+from presets import key, require, uid
+from scheduler import Scheduler
+from transport import MissingItem, RemoteMoon
+
+NATIVE_CHANGED = "Подключение сменилось"
+NATIVE_ADDRESS = "Адрес не совпадает с активным принтером"
+NATIVE_BINDING = "Проверьте сохранённые подключения"
+NATIVE_CREATE = "Проверьте адрес и повторите создание хранилища"
+NATIVE_VAULT = "Схема или UUID хранилища изменились"
+
+
+class _NativeMoon(ConnectedMoon):
+    """Проверять смену принтера даже между сверкой UUID и последующей записью."""
+
+    def __init__(self, address, vault, device, changed, **credentials):
+        super().__init__(address, vault, device, **credentials)
+        self.changed = changed
+
+    def _exchange(self, method, key=None, value=None):
+        require(not self.changed(), NATIVE_CHANGED)
+        return super()._exchange(method, key, value)
+
+    def discover(self):
+        if self.vault:
+            return self.identify()
+        # Отсутствие одного ключа meta не означает отсутствия всего пространства.
+        try:
+            inventory = self.request("GET")
+        except MissingItem:
+            return None
+        if inventory == {}:
+            return None
+        require(isinstance(inventory, dict) and "meta" in inventory, NATIVE_VAULT)
+        self.vault = self.identify()
+        require(inventory["meta"] == {"schema": 2, "vault": self.vault}, NATIVE_VAULT)
+        return self.vault
+
+
+class NativeService:
+    def __init__(self, root, changed):
+        self.device = uid(read(root / "installation.json")["device"])
+        self.path = checked(root / "bindings.json")
+        self.bindings = read(self.path) if self.path.is_file() else {}
+        self.router = Scheduler(root, {}, changed=changed, restore=False)
+        self.confirmation = None
+        require(isinstance(self.bindings, dict), NATIVE_BINDING)
+        addresses = set()
+        for vault, item in self.bindings.items():
+            address, auth = item["address"], item["auth"]
+            require(
+                set(item) == {"address", "auth"}
+                and auth in ("trusted", "api-key", "jwt")
+                and RemoteMoon(address).address == address
+                and address not in addresses,
+                NATIVE_BINDING,
+            )
+            addresses.add(address)
+            uid(vault)
+            # Для защищённого сервера ждём нового ввода секрета в этом сеансе.
+            if auth == "trusted":
+                self.router.moons[vault] = _NativeMoon(address, vault, self.device, changed)
+
+    def _route(self, host):
+        """Привязку восстанавливает только подтверждённая пара принтер — адрес."""
+        router = self.router
+        name, address = host["active"], host["address"]
+        invalid = host.get("mismatch") or router.changed()
+        known = router.known.get(name)
+        saved = self.bindings.get(known)
+        if (
+            invalid
+            or not saved
+            or not (address == saved["address"] or (address == "" and name in router.manual))
+        ):
+            known = None
+        if router.active and (router.slot != known or router.printer != name):
+            router.select(None, None)
+        if self.confirmation:
+            identity, deadline, _ = self.confirmation
+            if invalid or (name, address) != identity[:2] or time.monotonic() >= deadline:
+                self.confirmation = None
+        require(not router.changed(), NATIVE_CHANGED)
+        key("machine", name)
+        if address and not invalid:
+            require(RemoteMoon(address).address == address, NATIVE_ADDRESS)
+        return known
+
+    def _connect(self, req, host):
+        previous, self.confirmation = self.confirmation, None
+        router = self.router
+        name, detected = host["active"], host["address"]
+        require(req.get("active", name) == name and not host.get("mismatch"), NATIVE_ADDRESS)
+        mode, auth = req.get("mode", "orca"), req.get("auth", "trusted")
+        address = req.get("address") or (detected if auth == "trusted" else "")
+        address = RemoteMoon(address).address
+        require(
+            (mode == "orca" and detected == address) or (mode == "manual" and not detected),
+            NATIVE_ADDRESS,
+        )
+        identity = (name, detected, address, mode, auth)
+        pinned = next((v for v, b in self.bindings.items() if b["address"] == address), None)
+        if req.get("create"):
+            require(
+                req["create"] is True and previous and previous[0] == identity and not pinned,
+                NATIVE_CREATE,
+            )
+            moon = previous[2]
+            vault = moon.initialize(confirmed=True)
+        else:
+            moon = _NativeMoon(
+                address, pinned, self.device, router.changed, auth=auth, secret=req.get("secret") or None
+            )
+            vault = moon.discover()
+            if vault is None:
+                require(not router.changed(), NATIVE_CHANGED)
+                self.confirmation = identity, time.monotonic() + 60, moon
+                return dict(createRequired=True, address=address, active=name, detected=detected, auth=auth)
+            require(vault not in self.bindings or vault == pinned, NATIVE_VAULT)
+        require(not router.changed(), NATIVE_CHANGED)
+        updated = {**self.bindings, vault: dict(address=address, auth=auth)}
+        if updated != self.bindings:
+            write(self.path, updated)
+            self.bindings = updated
+        router.moons[vault] = moon
+        return execute(
+            router,
+            dict(action="connect", mode=mode, slot=vault),
+            dict(host, slot=vault if detected else None),
+        )
+
+    def _resume(self, host, vault):
+        router = self.router
+        if not router.active and vault in router.moons:
+            router.select(vault, host["active"])
+            client = router.active
+            client.host(host["systems"], host["dirty"], host["loaded"])
+            client.cycle("startup")
+
+    def handle(self, req, host):
+        vault = self._route(host)
+        if req["action"] == "connect":
+            result = self._connect(req, host)
+            if result.get("createRequired"):
+                return result
+            vault = self.router.slot
+        else:
+            # Вкладка приостанавливает опрос на время диалога создания.
+            self.confirmation = None
+            self._resume(host, vault)
+            slot = vault if host["address"] and self.router.active else None
+            result = execute(self.router, req, dict(host, slot=slot))
+        binding = self.bindings.get(vault, {})
+        result.update(
+            detected="" if host.get("mismatch") else host["address"],
+            mismatch=bool(host.get("mismatch")),
+            auth=binding.get("auth", "trusted"),
+            address=binding.get("address", ""),
+        )
+        return result
+
+    def event(self, event_id, event, name, mode, host):
+        vault = self._route(host)
+        self._resume(host, vault)
+        client = self.router.active
+        if client and client.current():
+            if event == "PresetSaved":
+                client.host(host["systems"], host["dirty"], host["loaded"])
+                key("machine", name)
+                self.router.event(event_id, event, name, mode)
+            else:
+                self.router.host(dict(host, slot=vault))
+
+    def tick(self):
+        if self.confirmation and (self.router.changed() or time.monotonic() >= self.confirmation[1]):
+            self.confirmation = None
+        self.router.tick()

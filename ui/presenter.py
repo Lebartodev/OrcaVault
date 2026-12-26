@@ -42,6 +42,8 @@ class Presence:
 
 
 class ConnectedMoon(Presence, RemoteMoon):
+    supports_limit = True
+
     def __init__(self, address, vault, device, **kwargs):
         super().__init__(address, vault, writable=True, **kwargs)
         self.setup(device[:8], lambda: device)
@@ -193,17 +195,8 @@ def change_profile(c, req, local, issues):
         case "resolve":
             c.resolve(req["pid"], req["refs"], req["choices"])
         case "restore":
-            source = c.h.rows[req["op"]]
-            k = label(source)
-            require(
-                c.h.names.get(k.casefold(), req["pid"]) == req["pid"]
-                and c.by_key().get(k, req["pid"]) == req["pid"],
-                "Это имя занято",
-            )
-            c.h.effective(source)
             c.restore(req["pid"], req["op"], req["expected"], True)
         case "limit":
-            require(getattr(c.moon, "can_compact", True), "Очистка отключена")
             c.set_limit(req["limit"], True)
         case _:
             raise ValueError("Неизвестная команда")

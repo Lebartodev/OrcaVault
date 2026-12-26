@@ -8,7 +8,7 @@ from presets import key, require
 
 
 class Scheduler:
-    def __init__(self, root, moons, clock=time.time, changed=lambda: False):
+    def __init__(self, root, moons, clock=time.time, changed=lambda: False, *, restore=True):
         self.root, self.moons, self.clock = root, moons, clock
         self.changed = changed
         self.generation, self.active = 0, None
@@ -19,7 +19,8 @@ class Scheduler:
             last = read(self.path)
             self.known = last.get("known", {})
             self.manual = set(last.get("manual", []))
-            self.select(last["slot"], last["printer"])
+            if restore:
+                self.select(last["slot"], last["printer"])
 
     def select(self, slot, printer, *, mode=None):
         if printer is not None:

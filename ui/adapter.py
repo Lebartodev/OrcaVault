@@ -57,11 +57,13 @@ def system_values(system, kind):
     return values
 
 
-def snapshot(addresses):
+def snapshot(addresses, *, native=False, startup=False):
     bundle = orca.host.preset_bundle()
     active = bundle.current_printer_preset()
     loaded, systems, values, bases = {}, [], {}, {}
-    dirty = orca.host.plater().is_presets_dirty()
+    # Orca вызывает on_load в потоке загрузчика. Plater и app_info доступны только в UI.
+    dirty = False if startup else orca.host.plater().is_presets_dirty()
+    accounts = set()
     for kind, collection, option in (
         ("machine", bundle.printers, "printable_height"),
         ("process", bundle.prints, "layer_height"),
@@ -80,9 +82,15 @@ def snapshot(addresses):
                 continue
             if not preset or not preset.is_user() or preset.is_from_bundle():
                 continue
-            folder = PROFILES / kind
             k = kind + "/" + name
             path = Path(preset.file)
+            if native:
+                folder = path.parent.parent if path.parent.name == "base" else path.parent
+                if folder.name != kind or not path.is_absolute():
+                    continue
+                accounts.add(folder.parent)
+            else:
+                folder = PROFILES / kind
             base = path.parent == folder / "base"
             if path.name != name + ".json" or (path.parent != folder and not base) or k in loaded:
                 continue
@@ -100,11 +108,13 @@ def snapshot(addresses):
         dirty=bool(dirty),
         active=active.name,
         bases=bases,
-        language=orca.host.app_info().get("language", "en"),
+        language="en" if startup else orca.host.app_info().get("language", "en"),
         slot=slot,
         mismatch=bool(INSTALLED and address and not slot),
     )
     info["values"] = values
+    if native:
+        info.update(accounts=accounts, address=address or "")
     return info
 
 

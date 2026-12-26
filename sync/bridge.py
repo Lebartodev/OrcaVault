@@ -63,9 +63,16 @@ def view(c, generation):
     queued = {job["row"]["pid"] for job in c.queue}
     remote, versions, trash, locked = {}, {}, [], set()
     if history:
+        now = c.clock()
         for pid in history.tips:
             row = history.latest(pid)
-            versions[pid] = history.versions(pid)
+            if pid in c.reviews or pid in c.conflicts:
+                visible = history.versions(pid)
+            else:
+                visible = history.visible_versions(pid, now)
+            if not visible:
+                continue
+            versions[pid] = visible
             if not row:
                 continue
             if row["event"] in DELETED:
@@ -113,6 +120,7 @@ def view(c, generation):
         offers=c.s["offers"],
         conflicts=c.conflicts,
         limit=history.limit if history else 25,
+        supportsLimit=c.moon.supports_limit,
         versions=versions,
         trash=trash,
         log=[list(r) for r in c.store.recent()],

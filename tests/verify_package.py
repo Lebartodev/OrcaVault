@@ -50,7 +50,7 @@ def main():
     sys.path[:0] = [str(ROOT / "ui"), str(ROOT / "sync")]
     from assets import VERSION
 
-    package = ROOT / f"dist/OrcaVault-{VERSION}.zip"
+    package = ROOT / f"dist/legacy-OrcaVault-{VERSION}.zip"
     with tempfile.TemporaryDirectory() as tmp, ZipFile(package) as archive:
         target = Path(tmp).resolve()
         names = archive.namelist()

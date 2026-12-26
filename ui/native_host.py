@@ -1,0 +1,159 @@
+"""Точка входа однофайлового плагина Pages. Объекты Orca живут только в callbacks."""
+
+from queue import Empty
+from threading import current_thread, main_thread
+from time import monotonic
+from uuid import uuid4
+
+import orca
+from adapter import snapshot
+from native_runtime import (
+    ACCOUNT_ERROR,
+    LEGACY_ERROR,
+    STATE_ERROR,
+    WORKER_ERROR,
+    NativeWorker,
+    data_folder,
+)
+from transport import RemoteMoon
+
+INSTALLED = True
+PAGE = "__PAGE__"
+VERSION = "__VERSION__"
+THREAD_ERROR = "Разрешите фоновый поток OrcaVault в менеджере плагинов"
+HOST_TIMEOUT = 15
+
+
+def printer_address(raw):
+    if not raw:
+        return "", False
+    try:
+        value = raw.strip()
+        address = value if "://" in value else "http://" + value
+        return RemoteMoon(address).address, False
+    except (ValueError, AttributeError):
+        # Никогда не передаём во вкладку некорректный адрес с путём или реквизитами.
+        return "", True
+
+
+def orca_exiting():
+    # В MSIX 2.5.4 wxApp обнуляется до вызова PluginManager::shutdown.
+    # Не разыменовываем Plater и не считаем обычное отключение плагина выходом.
+    try:
+        orca.host.preset_bundle()
+    except RuntimeError as exc:
+        return str(exc) == "OrcaSlicer application is not initialized"
+    return False
+
+
+class VaultPage(orca.pages.PagesPluginCapabilityBase):
+    def get_name(self):
+        return "OrcaVault"
+
+    def get_ui(self):
+        return PAGE
+
+    def on_load(self):
+        self.worker = None
+        self.observed = None
+        self._event("Startup", "", "")
+
+    def _capture(self):
+        if self.worker is None:
+            data = data_folder(orca.host.plugin.storage())
+            self.worker = NativeWorker(data, VERSION)
+        startup = current_thread() is not main_thread()
+        host = snapshot({}, native=True, startup=startup)
+        host["address"], host["mismatch"] = printer_address(host["address"])
+        try:
+            self.worker.start(host["accounts"])
+        except PermissionError as exc:
+            if self.worker.owner:
+                raise ValueError(THREAD_ERROR) from exc
+            raise
+        self.worker.observe(host)
+        if not startup:
+            self.observed = monotonic()
+        return host
+
+    def _failure(self, exc):
+        self.observed = None
+        if self.worker:
+            self.worker.invalidate()
+        return (
+            str(exc)
+            if str(exc) in (ACCOUNT_ERROR, LEGACY_ERROR, WORKER_ERROR, THREAD_ERROR)
+            else STATE_ERROR
+        )
+
+    def _event(self, event, name, mode):
+        try:
+            host = self._capture()
+            self.worker.submit(dict(event=(uuid4().hex, event, name, mode)), host)
+        except Exception as exc:
+            self._failure(exc)
+
+    def on_lifecycle_event(self, event, ctx):
+        if event in (orca.LifecycleEvent.PresetSaved, orca.LifecycleEvent.PresetSelected):
+            self._event(event.name, ctx.name, ctx.msg)
+        elif event.name == "ProjectDirtyChanged":
+            self._event(event.name, "", "")
+
+    def _poll(self):
+        if not self.worker:
+            return
+        try:
+            epoch, reply = self.worker.outbox.get_nowait()
+        except Empty:
+            return
+        try:
+            active = orca.host.preset_bundle().current_printer_preset()
+            address, invalid = printer_address(active.config_value("print_host"))
+            same_host = self.worker.context and self.worker.context[:3] == (active.name, address, invalid)
+            if not same_host:
+                self.worker.invalidate()
+            if self.worker.epoch != epoch:
+                reply = dict(requestId=reply["requestId"], error="Подключение сменилось")
+        except Exception as exc:
+            reply = dict(requestId=reply["requestId"], error=self._failure(exc))
+        self.post_message(reply)
+
+    def on_message(self, request):
+        action = request.get("action")
+        if action == "observe":
+            # Не посылаем ответ, чтобы не закрыть форму ввода или подтверждение.
+            self._event("Observe", "", "")
+            return
+        if action == "poll":
+            self._poll()
+            return
+        if action == "hello":
+            hello = dict(
+                hello=True, native=True, installed=True, active="", detected="", addresses={}, slot=None
+            )
+            try:
+                hello["language"] = orca.host.app_info().get("language", "en")
+                host = self._capture()
+                hello.update(active=host["active"], detected=host["address"])
+            except Exception as exc:
+                hello["disabled"] = self._failure(exc)
+            self.post_message(hello)
+            return
+        try:
+            host = self._capture()
+            self.worker.submit(request, host)
+        except Exception as exc:
+            self.post_message(dict(requestId=request.get("requestId"), error=self._failure(exc)))
+
+    def on_unload(self):
+        if self.worker:
+            # Таймер сети не продлевает срок снимка Host. На выходе Plater уже недоступен.
+            fresh = self.observed is not None and 0 <= monotonic() - self.observed < HOST_TIMEOUT
+            self.worker.stop(fresh and orca_exiting())
+
+
+@orca.plugin
+class Package(orca.base):
+    def register_capabilities(self):
+        orca.request_permissions(threading=True)
+        orca.register_capability(VaultPage)

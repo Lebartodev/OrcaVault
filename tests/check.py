@@ -34,8 +34,9 @@ def main():
     if not modules:
         raise SystemExit("Не найдены тесты OrcaVault")
     run(sys.executable, "-B", "-X", "utf8", "-m", "unittest", "-f", *modules)
-    run(sys.executable, "-B", "-X", "utf8", "ui/build.py")
+    run(sys.executable, "-B", "-X", "utf8", "ui/build.py", "--legacy")
     run(sys.executable, "-B", "-X", "utf8", "tests/verify_package.py")
+    run(sys.executable, "-B", "-X", "utf8", "ui/build.py")
 
 
 if __name__ == "__main__":

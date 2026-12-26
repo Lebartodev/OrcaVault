@@ -17,7 +17,7 @@ h1,h2,h3,p,pre{margin:0}h1{font-size:23px;letter-spacing:-.4px;font-weight:650}h
 h3{font-size:14px;font-weight:600}b,strong{font-weight:600}
 svg.icon{display:inline-block;width:17px;height:17px;flex-shrink:0;vertical-align:middle}
 button,input,select{font:inherit;color:inherit;min-width:0}
-button,select,input[type=text],input[type=search]{border:1px solid var(--line);border-radius:7px;background:var(--card);padding:7px 11px;min-height:34px}
+button,select,input[type=text],input[type=search],input[type=password]{border:1px solid var(--line);border-radius:7px;background:var(--card);padding:7px 11px;min-height:34px}
 button{display:inline-flex;justify-content:center;align-items:center;gap:7px;cursor:pointer;font-size:13px;font-weight:550;line-height:1.35}
 button:hover:enabled,select:hover{background:var(--hover)}button:disabled{opacity:.5;cursor:default}
 button.primary{color:white;background:var(--accent);border-color:transparent}
@@ -131,7 +131,8 @@ dialog>section{overflow:auto;padding:18px 20px}
 #feedback{bottom:18px;right:18px;max-width:420px;padding:13px 15px;display:flex;align-items:center;gap:10px}
 #feedback.failure{border-left:4px solid var(--red)}
 .settings{max-width:820px}.settings label{display:grid;gap:6px;flex:1;min-width:185px}
-.settings select,.settings input[type=text]{min-height:37px}
+.settings select,.settings input{min-height:37px}.settings input[readonly]{background:var(--soft);color:var(--muted)}
+.settings input[type=password]::-ms-reveal{display:none}
 .diff td{vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}.diff{table-layout:fixed}.diff tr td:first-child{font-weight:550}
 .diff .badge{display:flex;width:fit-content;margin-top:3px}
 @container(max-width:935px){
@@ -161,7 +162,7 @@ html[data-theme] body,html[data-theme] #workspace{background:var(--bg);color:var
 html[data-theme] :is(h1,h2,h3){color:var(--ink)}
 html[data-theme] th{color:var(--muted)}
 html[data-theme] :is(th,td){border-bottom-color:var(--line)}
-html[data-theme] :is(button:not([class]),button[class=""],button.push,input[type=text],select){
+html[data-theme] :is(button:not([class]),button[class=""],button.push,input[type=text],input[type=password],select){
  background:var(--card);color:var(--ink);border:1px solid var(--line)
 }
 html[data-theme] button.danger:not(.flat){background:var(--card);border-color:var(--line)}

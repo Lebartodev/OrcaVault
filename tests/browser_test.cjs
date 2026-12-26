@@ -5,7 +5,7 @@ const readline=require('node:readline');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const dir=path.join(__dirname,'evidence');
+const dir=path.join(__dirname,'evidence','web');
 fs.mkdirSync(dir,{recursive:true});
 async function run(){
  const proc=spawn(process.argv[2]||'python',['-B','-X','utf8','-m','tests.web_host'],{cwd:path.join(__dirname,'..'),stdio:['pipe','pipe','inherit'],windowsHide:true});

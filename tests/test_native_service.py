@@ -1,0 +1,307 @@
+"""Штатное подключение в фоновом исполнителе с локальным Moonraker."""
+
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+from uuid import uuid4
+
+from files import profile_path, read, write
+from native_service import NativeService
+from presets import SYSTEM
+from transport import Offline, RemoteMoon
+
+from .fixtures import prepare
+from .simulator import initialize, stand
+from .test_engine import P, edit, loaded
+
+
+class NativeConnection(TestCase):
+    def endpoint(self, *, empty=False):
+        vault = uuid4().hex
+        initialize(self.home, vault, empty=empty)
+        _, server = self.enterContext(stand(self.home, vault, namespace="orcavault"))
+        return vault, server, f"http://127.0.0.1:{server.server_port}"
+
+    def setUp(self):
+        self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.vault, self.server, self.url = self.endpoint()
+        self.root = self.home / "A/.orcavault"
+        prepare(self.root.parent, self.vault, self.server.server_port)
+        self.device = uuid4().hex
+        write(self.root / "installation.json", dict(device=self.device, account="default"))
+        self.host = dict(
+            active="OV Machine",
+            address=self.url,
+            slot="ignored",
+            dirty=False,
+            loaded=loaded(self.root),
+            language="ru",
+            systems=list(SYSTEM),
+        )
+        self.changed = False
+        self.start()
+
+    def start(self):
+        self.service = NativeService(self.root, lambda: self.changed)
+
+    def call(self, action="status", **fields):
+        return self.service.handle(dict(action=action, **fields), self.host)
+
+    def connect(self, **fields):
+        return self.call("connect", **({"mode": "orca", "address": self.host["address"]} | fields))
+
+    def test_select_and_resume_only_after_host_confirmation(self):
+        first = self.call()
+        self.assertFalse(first["bound"])
+        self.assertEqual(first["detected"], self.url)
+        self.assertFalse(self.server.posts)
+        state = self.connect()
+        self.assertTrue(state["online"])
+        self.assertEqual(state["device"], self.device)
+        self.assertEqual(self.server.posts, ["device_" + self.device])
+        selected = self.call(
+            "enable", keys=[P], generation=state["generation"], stamp=state["stamp"], confirmed=True
+        )
+        self.assertEqual(len([r for r in selected["rows"] if r["pid"]]), 2)
+        self.start()
+        self.assertIsNone(self.service.router.active)
+        before = list(self.server.posts)
+        self.service.tick()
+        self.assertEqual(before, self.server.posts)
+        state = self.call()
+        self.assertTrue(state["online"])
+        self.assertEqual(state["device"], self.device)
+        self.assertEqual(selected["vault"], state["vault"])
+        self.assertEqual(len([r for r in state["rows"] if r["pid"]]), 2)
+        edit(self.service.router.active, P, layer_height="0.22")
+        self.service.event("one", "PresetSaved", "OV Child", "overwrite", self.host)
+        self.assertEqual(len(self.service.router.active.h.rows), 3)
+        self.service.event("two", "PresetSaved", "OV Spare", "new", self.host)
+        self.assertEqual(self.call()["offers"], {"two": "OV Spare"})
+
+    def test_active_printer_switch_and_stale_action(self):
+        first = self.connect()
+        one = self.host
+        _, other, url = self.endpoint()
+        self.host = dict(one, active="OV Other", address=url)
+        self.service.event("one", "PresetSelected", "OV Other", "printer", self.host)
+        self.assertIsNone(self.service.router.active)
+        self.assertFalse(other.posts)
+        second = self.connect()
+        self.assertNotEqual(first["vault"], second["vault"])
+        self.assertEqual(second["address"], url)
+        before = list(other.posts)
+        with self.assertRaises(ValueError):
+            self.call(
+                "enable", keys=[P], generation=first["generation"], stamp=first["stamp"], confirmed=True
+            )
+        self.service.event("two", "PresetSelected", one["active"], "printer", one)
+        self.assertEqual(self.service.router.active.vault, self.vault)
+        self.service.tick()
+        self.assertEqual(before, other.posts)
+        self.host = one
+        self.assertTrue(self.call()["online"])
+
+    def test_manual_binding_and_invalid_address(self):
+        self.connect()
+        self.host["address"] = ""
+        self.assertFalse(self.call()["bound"])
+        self.assertIsNone(self.service.router.active)
+        self.assertTrue(self.connect(mode="manual", address=self.url)["online"])
+        self.start()
+        self.assertEqual(self.call()["address"], self.url)
+        self.assertEqual(self.service.router.slot, self.vault)
+        self.host.update(address=self.url + "0", mismatch=True)
+        invalid = self.call()
+        self.assertEqual((invalid["address"], invalid["detected"]), ("", ""))
+        self.assertIsNone(self.service.router.active)
+        self.host.update(address="", mismatch=True)
+        self.assertFalse(self.call()["bound"])
+        self.assertIsNone(self.service.router.active)
+        with self.assertRaises(ValueError):
+            self.connect(mode="manual", address=self.url)
+        self.host.update(address=self.url, mismatch=False)
+        with self.assertRaises(ValueError):
+            self.connect(mode="manual", address=self.url)
+
+    def test_create_requires_fresh_confirmation(self):
+        _, server, url = self.endpoint(empty=True)
+        self.host["address"] = url
+        with self.assertRaises(ValueError):
+            self.connect(create=True)
+        self.assertTrue(self.connect()["createRequired"])
+        self.assertFalse(server.posts)
+        self.assertFalse((self.root / "bindings.json").exists())
+        self.host["active"] = "OV Other"
+        with self.assertRaises(ValueError):
+            self.connect(create=True)
+        self.host["active"] = "OV Machine"
+        with self.assertRaises(ValueError):
+            self.connect(create=True)
+        self.assertTrue(self.connect()["createRequired"])
+        with patch("native_service.time.monotonic", return_value=10**14), self.assertRaises(ValueError):
+            self.connect(create=True)
+        self.assertFalse(server.posts)
+        self.assertTrue(self.connect()["createRequired"])
+        self.assertTrue(self.connect(create=True)["online"])
+        self.assertEqual(server.posts, ["meta", "device_" + self.device])
+        with self.assertRaises(ValueError):
+            self.connect(create=True)
+        self.start()
+        self.assertTrue(self.call()["online"])
+        self.assertEqual(server.posts.count("meta"), 1)
+
+    def test_create_permission_is_revoked_on_dismiss_or_host_change(self):
+        _, server, url = self.endpoint(empty=True)
+        self.host["address"] = url
+        self.assertTrue(self.connect()["createRequired"])
+        self.call()
+        with self.assertRaises(ValueError):
+            self.connect(create=True)
+        self.assertTrue(self.connect()["createRequired"])
+        other = dict(self.host, active="OV Switched", address=self.url)
+        self.service.event("one", "PresetSelected", other["active"], "printer", other)
+        self.service.event("two", "PresetSelected", self.host["active"], "printer", self.host)
+        with self.assertRaises(ValueError):
+            self.connect(create=True)
+        self.assertFalse(server.posts)
+
+    def test_change_during_recheck_suppresses_create_and_publication(self):
+        _, server, url = self.endpoint(empty=True)
+        self.host["address"] = url
+        self.assertTrue(self.connect()["createRequired"])
+        original = RemoteMoon._exchange
+
+        def switch(moon, method, key=None, value=None):
+            try:
+                return original(moon, method, key, value)
+            finally:
+                self.changed = True
+
+        with patch.object(RemoteMoon, "_exchange", switch), self.assertRaises(ValueError):
+            self.connect(create=True)
+        self.assertFalse(server.posts)
+        self.changed = False
+        self.host["address"] = self.url
+        self.connect()
+        before = list(self.server.posts)
+        current = self.service.router.active
+        with patch.object(RemoteMoon, "_exchange", switch), self.assertRaises(ValueError):
+            current.moon.request("POST", uuid4().hex, {})
+        self.assertFalse(current.current())
+        self.assertEqual(self.server.posts, before)
+
+    def test_known_uuid_at_different_address_requires_new_verification(self):
+        self.connect()
+        _, other = self.enterContext(stand(self.home, self.vault, namespace="orcavault"))
+        self.host["address"] = f"http://127.0.0.1:{other.server_port}"
+        with self.assertRaises(ValueError):
+            self.connect()
+        self.assertIsNone(self.service.router.active)
+        self.assertFalse(other.posts)
+        self.assertEqual(read(self.root / "bindings.json")[self.vault]["address"], self.url)
+
+    def test_confirmation_does_not_replace_a_competing_initialization(self):
+        _, server, url = self.endpoint(empty=True)
+        self.host["address"] = url
+        self.assertTrue(self.connect()["createRequired"])
+        RemoteMoon(url, writable=True).initialize(confirmed=True)
+        with self.assertRaises(ValueError):
+            self.connect(create=True)
+        self.assertEqual(server.posts, ["meta"])
+        self.assertFalse((self.root / "bindings.json").exists())
+
+    def test_missing_meta_and_changed_uuid_never_initialize(self):
+        self.connect()
+        before = list(self.server.posts)
+        with closing(sqlite3.connect(self.server.path)) as db, db:
+            db.execute("DELETE FROM items")
+        with self.assertRaises(ValueError):
+            self.connect()
+        with closing(sqlite3.connect(self.server.path)) as db, db:
+            db.execute(
+                "INSERT INTO items VALUES('meta', ?)", (json.dumps(dict(schema=2, vault=uuid4().hex)),)
+            )
+        with self.assertRaises(ValueError):
+            self.connect()
+        self.start()
+        self.assertFalse(self.call()["online"])
+        self.assertEqual(before, self.server.posts)
+        self.assertEqual(list(read(self.root / "bindings.json")), [self.vault])
+
+    def test_foreign_content_without_meta_and_ambiguous_404_are_not_empty(self):
+        with closing(sqlite3.connect(self.server.path)) as db, db:
+            db.execute("UPDATE items SET id='other' WHERE id='meta'")
+        with self.assertRaises(ValueError):
+            self.connect()
+        with patch("transport.HTTPConnection") as conn:
+            reply = conn.return_value.getresponse.return_value
+            reply.status = 404
+            reply.read.return_value = b'{"error":{"code":404,"message":"Access policy not found"}}'
+            with self.assertRaises(ValueError):
+                self.connect()
+        self.assertFalse(self.server.posts)
+
+    def test_credentials_remain_in_memory_only(self):
+        _, server, url = self.endpoint(empty=True)
+        self.host["address"] = url
+        secret = uuid4().hex
+        server.auth = "X-Api-Key", secret
+        with self.assertRaisesRegex(ValueError, "401"):
+            self.connect()
+        create = self.connect(auth="api-key", secret=secret)
+        self.assertTrue(create["createRequired"])
+        self.assertNotIn(secret, str(create))
+        state = self.connect(auth="api-key", create=True)
+        self.assertTrue(state["online"])
+        self.assertNotIn(secret, str(state))
+        before = list(server.posts)
+        self.start()
+        state = self.call()
+        self.assertFalse(state["bound"])
+        self.assertEqual((state["auth"], state["address"]), ("api-key", url))
+        self.assertEqual(before, server.posts)
+        self.assertTrue(self.connect(auth="api-key", secret=secret)["online"])
+        for path in self.root.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(secret.encode(), path.read_bytes())
+
+    def test_offline_restart_and_retry_without_open_page(self):
+        state = self.connect()
+        self.call("enable", keys=[P], generation=state["generation"], stamp=state["stamp"], confirmed=True)
+        self.server.offline = True
+        path = profile_path(self.root, P, False)
+        write(path, dict(read(path), layer_height="0.31"))
+        self.start()
+        self.service.event("restart", "PresetSelected", self.host["active"], "printer", self.host)
+        self.assertEqual(self.call()["queued"], 1)
+        self.server.offline = False
+        self.service.router.active.s["retry"] = 1
+        before = len(self.server.posts)
+        self.service.tick()
+        self.assertEqual(len(self.server.posts), before + 2)
+        self.assertEqual(self.call()["queued"], 0)
+        self.assertTrue(self.call()["online"])
+
+    def test_denial_offline_and_stale_host_are_not_bindings(self):
+        self.server.denied = True
+        with self.assertRaisesRegex(ValueError, "403"):
+            self.connect()
+        self.server.denied = False
+        self.server.offline = True
+        with self.assertRaises(Offline):
+            self.connect()
+        self.server.offline = False
+        with self.assertRaises(ValueError):
+            self.connect(active="Other")
+        with self.assertRaises(ValueError):
+            self.connect(address=self.url + "0")
+        self.changed = True
+        with self.assertRaises(ValueError):
+            self.connect()
+        self.assertFalse((self.root / "bindings.json").exists())
+        self.assertFalse(self.server.posts)

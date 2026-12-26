@@ -48,7 +48,8 @@ function reset(){
  opened=null;selected=new Set();chosen=[];detail={mode:'params',q:'',diff:false};settings=null;
 }
 reset();
-const t=k=>(info.installed&&messages[lang]['installed_'+k])||messages[lang][k]||k;
+const t=k=>(info.native&&messages[lang]['native_'+k])||
+ (info.installed&&messages[lang]['installed_'+k])||messages[lang][k]||k;
 const locale=()=>lang==='ru'?'ru-RU':'en-GB';
 const iso=at=>at?new Date(at*1000).toLocaleString(locale(),{day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}):'—';
 function shortDate(at){
@@ -118,29 +119,48 @@ function toast(text,fail=true){
  const f=$('feedback');f.className=fail?'failure':'';f.replaceChildren(icon(fail?'warning':'check'),txt(text),tool('close','close',()=>f.hidden=true));
  f.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>f.hidden=true,5500)
 }
-let deferred;
+let deferred,requestId=0,connecting;
 function send(action,fields={}){
  if(busy){
+  if(info.native&&action==='connect')return;
   if(request==='status'&&action!=='status')deferred={action,fields,vault:model.vault,generation:model.generation,stamp:model.stamp};
   return
  }
  busy=true;request=action;
+ const id=info.native&&action!=='hello'?{requestId:++requestId}:{};
  document.querySelectorAll('[data-sync]').forEach(n=>n.disabled=true);
+ document.querySelectorAll('[data-connect]').forEach(n=>n.disabled=true);
  poll=setInterval(()=>orca.postMessage({action:'poll'}),150);
- timeout=setTimeout(()=>receive({error:'timeout'}),20000);
- orca.postMessage({action,generation:model.generation??0,stamp:model.stamp??'',...fields})
+ timeout=setTimeout(()=>receive({error:'timeout',...id}),20000);
+ orca.postMessage({action,generation:model.generation??0,stamp:model.stamp??'',...fields,...id})
 }
-function receive(msg){
+function receive({requestId:id,...msg}){
+ if(info.native&&(!busy||id!==(request==='hello'?undefined:requestId)))return;
  clearTimeout(timeout);clearInterval(poll);busy=false;
  const waiting=deferred;deferred=null;
+ const target=connecting;connecting=null;
  document.querySelectorAll('[data-sync]').forEach(n=>n.disabled=!model.bound);
- if(msg.error){toast(translate(msg.error));if(!['status','hello'].includes(request))send('status');return}
- if(msg.hello){info=msg;appearance();send('status');return}
- const switched=info.active!==msg.active||model.bound&&(model.vault!==msg.vault||model.generation!==msg.generation);
+ document.querySelectorAll('[data-connect]').forEach(n=>n.disabled=false);
+ if(msg.error){
+  const denied=info.native&&request==='connect'&&/HTTP (401|403)$/.test(msg.error);
+  toast(denied?t('authDenied'):translate(msg.error));
+  if(!['status','hello'].includes(request))send('status');
+  return
+ }
+ if(msg.hello){
+  info=msg;appearance();
+  if(info.native){reset();model={bound:false};render()}
+  if(info.disabled)return;
+  send('status');return
+ }
+ if(msg.createRequired){confirmVault(msg,target);return}
+ const switched=info.active!==msg.active||info.native&&info.detected!==msg.detected||
+  model.bound&&(model.vault!==msg.vault||model.generation!==msg.generation);
  const before=JSON.stringify(model);
  if(switched||model.stamp!==msg.stamp){$('dialog').close();hideMenu()}
  if(switched){reset();$('feedback').hidden=true}
- model=msg;info={...info,active:msg.active,slot:msg.slot,language:msg.language||info.language};
+ if(settings&&model.limit!==msg.limit)delete settings.limit;
+ model=msg;info={...info,active:msg.active,detected:msg.detected,slot:msg.slot,language:msg.language||info.language};
  pref=msg.prefs||pref;appearance();
  if(waiting&&!switched&&waiting.vault===msg.vault&&waiting.generation===msg.generation){
   if(waiting.stamp===msg.stamp||!waiting.fields.confirmed)queueMicrotask(()=>send(waiting.action,waiting.fields));
@@ -148,7 +168,7 @@ function receive(msg){
  }
  if(switched||!msg.bound&&section!=='settings')section='overview';
  if(request==='status'&&!switched&&before===JSON.stringify(msg))return;
- if(request==='connect'&&msg.online){toast(t('connected'),false);section='overview'}
+ if(request==='connect'&&msg.online){settings=null;toast(t('connected'),false);section='overview'}
  if(!['status','prefs','manual'].includes(request))selected.clear();
  if(request==='limit')settings=null;
  render()
@@ -158,7 +178,12 @@ function go(name){section=name;opened=null;hideMenu();render();$('main').scrollT
 function syncButton(){
  const b=btn('sync','sync',()=>send('manual'),'primary',!model.bound||busy);b.dataset.sync='';b.title=t('sync');return b
 }
+function clearCredentials(){
+ document.querySelectorAll('input[type=password]').forEach(n=>n.value='')
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearCredentials()});
 function render(){
+ clearCredentials();
  const nav=$('nav');
  nav.replaceChildren(...sections.map(k=>{
   const b=btn(k,k,()=>go(k),'flat');b.title=t(k);b.setAttribute('aria-label',t(k));
@@ -181,7 +206,12 @@ function render(){
   for(const [k,v] of Object.entries(model.errors))if(!model.rows.some(r=>r.key===k))notice(translate(k)+' · '+translate(v))
  }
  const main=$('main');main.replaceChildren();$('detail').hidden=true;
+ if(info.disabled){
+  main.append(box('card empty',tile('warning','amber'),el('h2','',t('setupFailed')),
+   el('p','muted',translate(info.disabled)),btn('retry','sync',()=>send('hello'),'primary')));return
+ }
  if(!model.bound&&section!=='settings'){
+  if(info.native){main.append(title(section),nativeConnection());return}
   main.append(title(section),box('card empty',tile('connection','green'),el('h2','',t('start')),el('p','muted',t('startNote')),btn('connect','connection',()=>send('connect',{mode:'orca'}),'primary',!info.slot),btn('settings','settings',()=>go('settings'),'link')));return
  }
  const draw={overview,profiles,history:historyView,trash:trashView,log:logView,settings:settingsView};
@@ -296,7 +326,7 @@ function menuFor(row,x,y,trigger){
  item('upload','up',()=>direction(row,'upload'),blockedRow||!row.local);
  item('download','down',()=>direction(row,'download'),blockedRow||!row.remote||row.missing);
  item('history','history',()=>forProfile(id),!id);
- item('restore','sync',()=>recover(prior),!prior||blockedRow||!row.ref);
+ item('restore','sync',()=>recover(prior),!canRestore(prior)||blockedRow||!row.ref);
  item('rename','edit',()=>rename(row),blockedRow||!row.pid||!row.local||!row.ref);
  if(model.conflicts[row.pid])item('resolve','compare',()=>resolve(row),blocked());
  if(row.missing){
@@ -479,8 +509,11 @@ function resolve(row){
    select('choose',[['',t('choose')],['left',t('branch')+' A'],['right',t('branch')+' B']],'',v=>{choices[field]=v;ok.disabled=Object.keys(c.fields).some(k=>!choices[k])}))
  }
 }
+function canRestore(r){
+ return !!r?.payload&&!blocked()&&!model.conflicts[r.pid]&&!model.reviews?.[r.pid]
+}
 function recover(r){
- if(!r)return;
+ if(!canRestore(r))return;
  const head=model.versions[r.pid][0];
  ask(t('restore')+' · '+r.name,box('stack',el('p','',t('restoreNote')),small('v'+r.depth+' · '+iso(r.at)),el('pre','',json(r.payload))),
   ()=>approve('restore',{pid:r.pid,op:r.op,expected:head.op}))
@@ -511,7 +544,7 @@ function historyView(main){
   const mark=check(t('selectRevision')+' '+r.name+' v'+r.depth,marked,v=>{chosen=v?[...chosen,r.op]:chosen.filter(op=>op!==r.op);render()},!marked&&chosen.length>=2);
   const title=r.name+' · v'+r.depth;
   const inspect=btn(title,null,()=>ask(title,el('pre','',json(r.payload||{event:eventName(r.event)}))),'link');
-  const restore=btn('restore','sync',()=>recover(r),'flat',blocked()||!r.payload||!!model.conflicts[id]||head.op===r.op);
+  const restore=btn('restore','sync',()=>recover(r),'flat',!canRestore(r)||head.op===r.op);
   const row=tr(mark,inspect,iso(r.at),deviceName(r.device),eventName(r.event),restore);row.dataset.op=r.op;
   if(marked)row.className='green';return row
  });
@@ -522,8 +555,8 @@ function trashView(main){
  if(!model.trash.length){main.append(box('card',empty('noTrash','trash')));return}
  const rows=[...model.trash].sort((a,b)=>b.at-a.at).map(r=>{
   const rev=model.versions[r.pid].find(v=>v.payload);
-  return tr(box('row',icon(r.kind),el('b','break',r.name)),eventName(r.event),iso(r.at),model.compact===false?'—':iso(r.at+30*86400),
-   box('wrap',btn('history','history',()=>forProfile(r.pid),'flat'),btn('restore','sync',()=>recover(rev),'',blocked()||!rev)))
+  return tr(box('row',icon(r.kind),el('b','break',r.name)),eventName(r.event),iso(r.at),iso(r.at+30*86400),
+   box('wrap',btn('history','history',()=>forProfile(r.pid),'flat'),btn('restore','sync',()=>recover(rev),'',!canRestore(rev))))
  });
  main.append(box('card scroll',table(['profile','reason','deletedAt','expiry',''],rows)))
 }
@@ -541,25 +574,90 @@ function logView(main){
  });
  main.append(box('card scroll',table(['time','operation','profile','result','reason',''],rows)))
 }
-function settingsView(main){
- if(!settings)settings={mode:info.slot?'host':'manual',address:model.address||info.addresses[info.slot]||'',limit:String(model.limit||0)};
- const container=box('stack settings');
+function endpoint(value){
+ let address=value.trim().toLowerCase();
+ if(!address.includes('://'))address='http://'+address;
+ // Отбрасываем userinfo, пути и параметры до передачи сообщения Host.
+ return /^https?:\/\/(?:[a-z0-9][a-z0-9.-]*|\[[a-f0-9:]+\])(?::\d+)?\/?$/.test(address)?address.replace(/\/$/,''):''
+}
+function confirmVault(msg,target){
+ if(!target||target.active!==msg.active||target.address!==msg.address||target.active!==info.active){
+  toast(t('Подключение сменилось'));send('status');return
+ }
+ const expires=Date.now()+55000,token=requestId;
+ ask(t('createVault'),box('stack',kv('printer',target.active),kv('address',target.address),small(t('createNote'))),()=>{
+  if(Date.now()>=expires||requestId!==token||info.active!==target.active||!$('dialog').open){
+   toast(t('checkAgain'));return
+  }
+  send('connect',{...target,create:true})
+ })
+ // При отказе сразу освобождаем временные реквизиты в сервисе.
+ if(target.auth!=='trusted')$('dialog').addEventListener('close',()=>{
+  if(requestId===token&&!busy)send('status')
+ },{once:true})
+}
+function nativeConnection(){
+ const detected=info.detected,card=box('card block stack settings',
+  el('h2','row',icon('connection'),t(model.bound?'connection':'start')));
+ if(model.mismatch){card.append(box('notice',t('invalidHost')));return card}
+ settings??={};
+ const addr=input('address',detected||settings.address||model.address||'');
+ addr.readOnly=!!detected;addr.placeholder='printer.local';addr.spellcheck=false;
+ const secret=input('credential','','password');
+ secret.autocomplete='off';secret.spellcheck=false;secret.maxLength=4096;
+ const field=label('credential',secret),hint=small('');
+ const auth=picker('auth',['trusted','api-key','jwt'],settings.auth||model.auth||'trusted',update);
+ function update(){
+  secret.value='';field.hidden=auth.value==='trusted';
+  hint.replaceChildren(t(field.hidden?'profileChoice':'sessionOnly'))
+ }
+ function connect(){
+  if(busy)return;
+  const address=endpoint(addr.value),mode=detected?'orca':'manual';
+  if(!address){secret.value='';toast(t('invalidAddress'));addr.focus();return}
+  const credentials={};
+  if(auth.value!=='trusted'){
+   if(!/^https:|^http:\/\/(?:127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(address)){
+    secret.value='';toast(t('requireHttps'));return
+   }
+   if(!secret.value){toast(t('needCredential'));secret.focus();return}
+   credentials.secret=secret.value;secret.value=''
+  }
+  settings.address=address;settings.auth=auth.value;
+  connecting={active:info.active,address,mode,auth:auth.value};
+  send('connect',{...connecting,...credentials})
+ }
+ addr.oninput=()=>{secret.value=''};
+ secret.onkeydown=e=>{if(e.key==='Escape')secret.value=''};
+ const submit=btn('connect','connection',connect,'primary',busy);
+ submit.dataset.connect='';update();
+ card.append(small(t(detected?'host':'manual')+' · '+info.active),
+  box('wrap',label('address',addr),label('auth',auth),field),box('wrap',submit,hint));
+ return card
+}
+function legacyConnection(){
  const method=picker('mode',['host','manual'],settings.mode,v=>{settings.mode=v;render()});
  const addr=input('address',settings.mode==='host'?info.addresses[info.slot]||'':settings.address);
  addr.disabled=settings.mode==='host';addr.oninput=()=>settings.address=addr.value;
  const connect=btn('check','connection',()=>send('connect',{mode:settings.mode==='host'?'orca':'manual',address:addr.value.trim()}),'primary');
- const connection=box('card block stack',el('h2','row',icon('connection'),t('connection')),box('wrap',label('mode',method),label('address',addr)),box('wrap',connect,small(t('onlyLocal'))));
+ return box('card block stack',el('h2','row',icon('connection'),t('connection')),box('wrap',label('mode',method),label('address',addr)),box('wrap',connect,small(t('onlyLocal'))))
+}
+function settingsView(main){
+ settings??={mode:info.slot?'host':'manual',address:model.address||info.addresses?.[info.slot]||''};
+ const container=box('stack settings');
+ const connection=info.native?nativeConnection():legacyConnection();
  function change(k,v){send('prefs',{...pref,[k]:v})}
  const langChoice=select('lang',[['auto',t('auto')],['ru',t('languageRu')],['en',t('languageEn')]],pref.lang,v=>change('lang',v));
  const themeChoice=picker('theme',['auto','light','dark'],pref.theme,v=>change('theme',v));
  const appearance=box('card block stack',el('h2','row',icon('settings'),t('appearance')),box('wrap',label('lang',langChoice),label('theme',themeChoice)));
  container.append(connection,appearance);
- if(model.bound&&model.compact===false){
+ if(model.bound&&model.compact===false&&!model.supportsLimit){
   container.append(box('card block stack',el('h2','row',icon('history'),t('history')),small(t('retention'))))
  }else if(model.bound){
+  settings.limit??=String(model.limit??25);
   const limit=select('limit',[10,25,50,100,0].map(n=>[n+'',n||t('noLimit')]),settings.limit,v=>settings.limit=v);
   const apply=btn('apply','check',()=>ask(t('limit')+' · '+(Number(settings.limit)||t('noLimit')),el('p','',t('limitConfirm')),()=>approve('limit',{limit:Number(settings.limit)})),'',blocked());
-  container.append(box('card block stack',el('h2','row',icon('history'),t('history')),small(t('limitNote')),box('wrap',txt(t('limit')),limit,apply)))
+  container.append(box('card block stack',el('h2','row',icon('history'),t('history')),small(t('limitNote')),model.compact===false&&small(t('retention')),box('wrap',txt(t('limit')),limit,apply)))
  }
  main.append(title('settings'),container)
 }
@@ -568,7 +666,9 @@ window.addEventListener('load',()=>{
  setInterval(()=>{
   const focus=document.activeElement;
   const editing=focus?.tagName==='SELECT'||(focus?.tagName==='INPUT'&&focus.type!=='checkbox');
-  if(!busy&&!document.hidden&&!$('dialog').open&&$('popup').hidden&&!editing)send('status')
+  if(busy||info.disabled)return;
+  if(!document.hidden&&!$('dialog').open&&$('popup').hidden&&!editing)send('status');
+  else if(info.native&&model.bound)orca.postMessage({action:'observe'})
  },4000);
  setInterval(()=>{if(pref.theme==='auto')document.documentElement.dataset.theme=autoTheme()},1200)
 });

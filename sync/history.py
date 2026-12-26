@@ -158,6 +158,23 @@ class History:
             reverse=True,
         )
 
+    def visible_versions(self, pid, now):
+        """Ограничение просмотра не меняет граф для слияний и отставших клиентов."""
+        head = self.latest(pid)
+        if not head:
+            return self.versions(pid)
+        deleted = head["event"] in DELETED
+        if deleted and now - head["at"] >= DAYS30:
+            return []
+        rows = self.versions(pid)
+        # Пока запись в корзине, показываем и само удаление, и историю до него.
+        return rows[: self.limit + int(deleted)] if self.limit else rows
+
+    def restore_source(self, pid, op, expected, now):
+        head = self.latest(pid)
+        if head and head["op"] == expected and op != expected:
+            return next((r for r in self.visible_versions(pid, now) if r["op"] == op and r["payload"]), None)
+
     def detached_since(self, pid, base):
         """Восстановление из корзины не возобновляет обмен на отключённом ПК."""
         head = self.latest(pid)
@@ -188,17 +205,28 @@ class History:
             and row["op"] in ancestors(self.graph[pid], head["op"])
         )
 
+    def _parent(self, row):
+        parent = self.latest(row["dep"])
+        require(
+            parent and parent["payload"] and parent["kind"] == row["kind"] and parent["folder"],
+            "Проверьте родителя и папку base",
+        )
+        return parent
+
+    def check_inheritance(self, row):
+        """Прежний родитель мог стать потомком восстанавливаемого профиля."""
+        seen = {row["pid"]}
+        while row["dep"]:
+            require(row["dep"] not in seen, "Цикл наследования")
+            seen.add(row["dep"])
+            row = self._parent(row)
+
     def effective(self, row):
         if not row["payload"]:
             return None
         payload = dict(row["payload"])
         if row["dep"]:
-            parent = self.latest(row["dep"])
-            require(
-                parent and parent["payload"] and parent["kind"] == row["kind"] and parent["folder"],
-                "Проверьте родителя и папку base",
-            )
-            payload["inherits"] = parent["name"]
+            payload["inherits"] = self._parent(row)["name"]
         return payload
 
     def combine(self, pid, choices=None):

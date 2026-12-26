@@ -1,0 +1,209 @@
+"""Один установочный .py, два экземпляра Pages и локальный Moonraker без внешнего исполнителя."""
+
+import sys
+import time
+import tomllib
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+from uuid import uuid4
+
+from assets import VERSION
+from files import profile_path, read, write
+from package import bundle
+from presets import SYSTEM
+
+from .fixtures import prepare
+from .simulator import initialize, stand
+from .test_engine import ALL, D, P
+
+
+def presets(data, kind):
+    collection = SimpleNamespace(edited_preset=lambda: SimpleNamespace(is_dirty=False))
+    entries = {SYSTEM[kind]: SimpleNamespace(is_system=True, config_value=lambda _: None)}
+    for path in (data / "user/default" / kind).rglob("*.json"):
+        entries[path.stem] = SimpleNamespace(
+            name=path.stem,
+            file=str(path),
+            is_system=False,
+            is_user=lambda: True,
+            is_from_bundle=lambda: False,
+            config_value=read(path).get,
+        )
+    collection.find_preset = entries.get
+    collection.preset_names = entries.keys
+    return collection
+
+
+class Pages:
+    def __init__(self, data, source):
+        storage = data / "orca_plugins/plugin_data/orcavault"
+        storage.mkdir(parents=True, exist_ok=True)
+        machine = presets(data, "machine")
+        self.active = machine.find_preset("OV Machine" if data.name == "A" else "OV Link")
+        self.bundle = SimpleNamespace(
+            printers=machine,
+            prints=presets(data, "process"),
+            filaments=presets(data, "filament"),
+            current_printer_preset=lambda: self.active,
+        )
+        self.exiting = False
+        self.dirty = False
+        self.replies, self.rights, registry = [], [], []
+        self.saved = SimpleNamespace(name="PresetSaved")
+        fake = SimpleNamespace(
+            base=object,
+            pages=SimpleNamespace(PagesPluginCapabilityBase=object),
+            plugin=lambda cls: cls,
+            register_capability=registry.append,
+            request_permissions=lambda **kw: self.rights.append(kw),
+            LifecycleEvent=SimpleNamespace(PresetSaved=self.saved, PresetSelected=SimpleNamespace()),
+            host=SimpleNamespace(
+                plugin=SimpleNamespace(storage=lambda: str(storage)),
+                preset_bundle=self.preset_bundle,
+                plater=lambda: SimpleNamespace(is_presets_dirty=lambda: self.dirty),
+                app_info=lambda: {"language": "en"},
+            ),
+        )
+        scope = {}
+        with patch.dict(sys.modules, orca=fake):
+            exec(source, scope)
+        scope["Package"]().register_capabilities()
+        self.page = registry[0]()
+        self.page.post_message = self.replies.append
+        self.page.on_load()
+
+    def preset_bundle(self):
+        if self.exiting:
+            raise RuntimeError("OrcaSlicer application is not initialized")
+        return self.bundle
+
+    def call(self, action, **args):
+        prev = self.replies[-1] if self.replies else {}
+        request = dict(
+            action=action, stamp=prev.get("stamp"), generation=prev.get("generation"), confirmed=True
+        )
+        count = len(self.replies)
+        if action != "hello":
+            request.update(requestId=count + 1)
+        self.page.on_message({**request, **args})
+        end = time.monotonic() + 5
+        while len(self.replies) == count and time.monotonic() < end:
+            time.sleep(0.005)
+            self.page.on_message(dict(action="poll"))
+        if len(self.replies) == count:
+            raise AssertionError("Нет ответа Pages")
+        msg = self.replies[-1]
+        if msg.get("requestId") != request.get("requestId"):
+            raise AssertionError("Устаревший ответ Pages")
+        return msg
+
+    def close(self, exiting=True):
+        self.exiting = exiting
+        self.page.on_unload()
+        worker = self.page.worker.thread
+        if worker:
+            worker.join(timeout=3)
+            if worker.is_alive():
+                raise AssertionError("Поток не остановлен")
+
+
+class NativePackage(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.code = bundle()
+        cls.source = compile(cls.code, "orcavault.py", "exec")
+
+    def setUp(self):
+        self.home = Path(self.enterContext(TemporaryDirectory())).resolve() / "Тест Orca"
+        self.home.mkdir()
+        self.vault = uuid4().hex
+        initialize(self.home, self.vault)
+        _, self.server = self.enterContext(stand(self.home, self.vault, namespace="orcavault"))
+        for name in "AB":
+            prepare(self.home / name, self.vault, self.server.server_port)
+
+    def open(self, name):
+        app = Pages(self.home / name, self.source)
+        self.addCleanup(app.close)
+        return app
+
+    def enroll(self, name):
+        app = self.open(name)
+        self.assertTrue(app.call("hello")["native"])
+        self.assertFalse(app.call("status")["bound"])
+        self.assertTrue(app.call("connect", mode="orca")["online"])
+        result = app.call("enable", keys=ALL)
+        self.assertNotIn("error", result)
+        return app
+
+    def test_artifact(self):
+        head = self.code.split("# ///\n", 1)[0].splitlines()[1:]
+        meta = tomllib.loads("\n".join(line.removeprefix("# ") for line in head))
+        self.assertEqual(meta["tool"]["orcaslicer"]["plugin"]["version"], VERSION)
+        self.assertEqual(meta["dependencies"], [])
+        self.assertNotIn(str(Path.cwd()), self.code)
+        self.assertEqual(bundle(), self.code)
+        app = self.open("A")
+        self.assertEqual(app.rights, [{"threading": True}])
+        self.assertIn("OrcaVault", app.page.get_ui())
+        self.assertNotIn("__PAGE__", app.page.get_ui())
+        self.assertEqual(app.call("hello")["detected"], f"http://127.0.0.1:{self.server.server_port}")
+        self.assertFalse(self.server.posts)
+
+    def test_roundtrip_exit_reconnect_and_background_save(self):
+        a = self.enroll("A")
+        b = self.enroll("B")
+        child = profile_path(self.home / "B", P, False)
+        self.assertFalse(child.exists())
+        b.close(exiting=False)
+        self.assertFalse(child.exists(), "Отключение не должно применять изменения")
+        b = self.open("B")
+        self.assertEqual(b.call("status")["pending"], 4)
+        b.close()
+        self.assertEqual(read(child)["layer_height"], "0.16")
+        b = self.open("B")
+        self.assertEqual(b.call("status")["pending"], 0)
+        write(child, dict(read(child), layer_height="0.18"))
+        b.page.on_lifecycle_event(b.saved, SimpleNamespace(name="OV Child", msg="overwrite"))
+        self.assertTrue(b.call("status")["online"])
+        self.assertEqual(a.call("manual")["pending"], 1)
+        a.close()
+        self.assertEqual(read(profile_path(self.home / "A", P, False))["layer_height"], "0.18")
+        state = self.open("A").call("status")
+        self.assertTrue(state["online"])
+        self.assertFalse(state["pending"] or state["queued"] or state["errors"])
+        self.assertEqual({row["key"] for row in state["rows"] if row["pid"]}, {*ALL, D})
+        self.assertEqual(len([k for k in self.server.posts if not k.startswith("device_")]), 5)
+
+    def test_network_success_does_not_refresh_stale_host(self):
+        self.enroll("A")
+        b = self.enroll("B")
+        self.assertEqual(b.call("status")["pending"], 4)
+        b.page.observed -= 16
+        b.close()
+        self.assertFalse(profile_path(self.home / "B", P, False).exists())
+        b = self.open("B")
+        self.assertEqual(b.call("status")["pending"], 4)
+        b.dirty = True
+        b.page.on_message({"action": "observe"})
+        b.close()
+        self.assertFalse(profile_path(self.home / "B", P, False).exists())
+
+    def test_dirty_and_late_reply(self):
+        self.enroll("A")
+        b = self.enroll("B")
+        b.dirty = True
+        self.assertTrue(b.call("status")["dirty"])
+        b.page.on_message(dict(action="status", requestId=77))
+        b.active.config_value = lambda _: "invalid/user:password"
+        end = time.monotonic() + 3
+        while b.replies[-1].get("requestId") != 77 and time.monotonic() < end:
+            b.page.on_message(dict(action="poll"))
+            time.sleep(0.005)
+        self.assertEqual(b.replies[-1], {"requestId": 77, "error": "Подключение сменилось"})
+        self.assertNotIn("password", str(b.call("hello")))
+        b.close()
+        self.assertFalse(profile_path(self.home / "B", P, False).exists())

@@ -1,4 +1,4 @@
-"""Воспроизводимый установочный архив без локальных данных и снимков."""
+"""Сборка плагина Pages. ZIP старого исполнителя нужен только тестам совместимости."""
 
 import sys
 from hashlib import sha256
@@ -8,6 +8,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sync"))
 
 from assets import HERE, VERSION
+from package import build
 
 ROOT = HERE.parent
 
@@ -25,14 +26,14 @@ UI = (
 )
 
 
-def build():
+def build_legacy():
     paths = {"README.md": ROOT / "README.md"}
     for module in ENGINE:
         key = "sync/" + module + ".py"
         paths[key] = ROOT / key
     for name in UI:
         paths["ui/" + name] = ROOT / "ui" / name
-    target = ROOT / f"dist/OrcaVault-{VERSION}.zip"
+    target = ROOT / f"dist/legacy-OrcaVault-{VERSION}.zip"
     target.parent.mkdir(exist_ok=True)
     with ZipFile(target, "w") as archive:
         for name, path in paths.items():
@@ -47,4 +48,7 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    if sys.argv[1:] == ["--legacy"]:
+        build_legacy()
+    else:
+        build()

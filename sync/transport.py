@@ -9,6 +9,7 @@ from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from files import unique_fields
+from history import LIMITS
 from presets import require, uid
 from rules import same
 
@@ -29,6 +30,7 @@ class MissingItem(ValueError):
 
 class Moon:
     namespace = NS
+    supports_limit = True
     secure = False
     host = "127.0.0.1"
     auth = None
@@ -136,6 +138,9 @@ class Moon:
         self.request("POST", key, value)
         require(same(self.request("GET", key), value), "Проверка записи не пройдена")
 
+    def put_limit(self, value):
+        self.put("limit", value)
+
     def remove(self, key):
         self.request("DELETE", key)
 
@@ -145,6 +150,7 @@ class RemoteMoon(Moon):
 
     namespace = "orcavault"
     can_compact = False
+    supports_limit = False
 
     def __init__(self, address, vault=None, *, auth="trusted", secret=None, writable=False):
         require(
@@ -217,6 +223,14 @@ class RemoteMoon(Moon):
         self.vault = uuid4().hex
         self._exchange("POST", "meta", {"schema": 2, "vault": self.vault})
         return self.identify()
+
+    def put_limit(self, value):
+        """Отдельное право настройки. Общий request не разрешает служебный ключ."""
+        require(self.supports_limit and self.writable and self.vault, "Запись в это хранилище запрещена")
+        require(type(value) is int and value in LIMITS, "Подтвердите лимит")
+        self.identify()
+        self._exchange("POST", "limit", value)
+        require(same(self.request("GET", "limit"), value), "Проверка записи не пройдена")
 
     def request(self, method, key=None, value=None):
         if method != "GET":

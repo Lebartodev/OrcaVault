@@ -121,8 +121,11 @@ class Client:
         self.log("Добавить новый профиль?", name, True)
         self.commit()
 
-    def queue_row(self, row, saved=None):
-        self.queue.append(dict(row=row, saved=saved, attempts=0, status="waiting"))
+    def queue_row(self, row, saved=None, *, source=None):
+        job = dict(row=row, saved=saved, attempts=0, status="waiting")
+        if source:
+            job["source"] = source
+        self.queue.append(job)
         self.log("В очереди · " + row["event"], label(row))
 
     @staticmethod
@@ -321,6 +324,21 @@ class Client:
             self.commit()
             return
         else:
+            if row["event"] == "restore":
+                # После подтверждения могли измениться срок, доступные версии или предки.
+                try:
+                    expected = row["parents"][0] if len(row["parents"]) == 1 else None
+                    source = history.restore_source(pid, job.get("source"), expected, self.clock())
+                    require(
+                        source and all(same(source[k], row[k]) for k in ("kind", "folder", "payload", "dep")),
+                        "Проверьте версию и подтвердите",
+                    )
+                    history.check_inheritance(row)
+                except ValueError as exc:
+                    self.issue(label(row), str(exc))
+                    self.queue.remove(job)
+                    self.commit()
+                    return
             if link and link["key"] in self.errors and pid not in self.missing:
                 return
             try:
@@ -469,18 +487,14 @@ class Client:
 
     def restore(self, pid, op, expected, confirmed=False):
         h = self.inventory()
-        head = h.latest(pid)
-        source = h.rows.get(op)
+        source = h.restore_source(pid, op, expected, self.clock())
         require(
-            confirmed
-            and head
-            and head["op"] == expected
-            and not self.dirty
-            and source
-            and source["pid"] == pid
-            and source["payload"],
+            confirmed and not self.dirty and source and pid not in self.reviews,
             "Проверьте версию и подтвердите",
         )
+        k = label(source)
+        require(h.names.get(k.casefold(), pid) == pid and self.by_key().get(k, pid) == pid, "Это имя занято")
+        h.check_inheritance(source)
         self.queue_row(
             revision(
                 self.vault,
@@ -490,18 +504,20 @@ class Client:
                 "restore",
                 source["kind"],
                 source["payload"],
-                [head],
+                [h.latest(pid)],
                 source["dep"],
                 source["folder"],
-            )
+            ),
+            source=op,
         )
         self.commit("outbox_commit")
 
     def set_limit(self, limit, confirmed=False):
         require(confirmed and type(limit) is int and limit in LIMITS, "Подтвердите лимит")
+        require(self.moon.supports_limit, "Очистка отключена")
         with self.moon.guard():
             self.inventory()
-            self.moon.put("limit", limit)
+            self.moon.put_limit(limit)
         self.log("Лимит истории", str(limit))
         self.commit()
 
@@ -841,18 +857,21 @@ class Client:
         """Между атомарной заменой файла и фиксацией SQLite мог прерваться процесс."""
         for job in self.pending.values():
             path = profile_path(self.root, job["dest"], job["folder"])
-            if job["phase"] == "written" and not job["data"] and path.exists():
-                # Файл ещё не удалён. План нужно сверить с сервером и диском заново.
+            if job["phase"] == "written" and (
+                (not job["data"] and path.exists()) or (job["src"] != job["dest"] and not path.exists())
+            ):
+                # Удаление не завершено или новая копия исчезла. Повторно сверяем план.
                 job["phase"] = "staged"
-            if closed and job["phase"] == "staged" and job["data"] and path.exists():
+            if job["phase"] == "staged" and job["data"] and path.exists():
                 try:
                     target = read(path)
-                    if (
-                        digest(target) == job.get("after")
-                        if job["src"] != job["dest"]
-                        else same(public(job["row"]["kind"], target), job["data"])
-                    ):
-                        job["phase"] = "written"
+                    # При запуске можно распознать записанный файл до capture.
+                    # Удалять прежнее имя разрешено только после закрытия Orca.
+                    if job["src"] != job["dest"]:
+                        if digest(target) == job.get("after"):
+                            job["phase"] = "written"
+                    elif same(public(job["row"]["kind"], target), job["data"]):
+                        job["phase"] = "verify"
                 except (ValueError, OSError):
                     pass
         if closed:
