@@ -6,6 +6,8 @@ from uuid import uuid4
 
 from presets import SYSTEM, digest, key, public, require
 
+MAX_FILE = 16 * 1024 * 1024
+
 
 def checked(path):
     require(
@@ -21,12 +23,12 @@ def unique_fields(pairs):
     return data
 
 
-def read(path):
-    require(checked(path).stat().st_size <= 16_777_216, "Превышен размер файла стенда")
+def read(path, *, max_bytes=MAX_FILE):
+    require(checked(path).stat().st_size <= max_bytes, "Превышен размер файла стенда")
     return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
 
 
-def write(path, value, *, create=False, hit=lambda _: None, expected=None):
+def write(path, value, *, create=False, hit=lambda _: None, expected=None, max_bytes=MAX_FILE):
     checked(path).parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name("ov-" + uuid4().hex + ".tmp")
     try:
@@ -35,7 +37,7 @@ def write(path, value, *, create=False, hit=lambda _: None, expected=None):
             file.flush()
             os.fsync(file.fileno())
         hit("file_flushed")
-        require(read(temp) == value, "Ошибка проверки временного файла")
+        require(read(temp, max_bytes=max_bytes) == value, "Ошибка проверки временного файла")
         hit("file_verified")
         if create:
             require(not path.exists(), "Файл уже существует")
@@ -45,7 +47,7 @@ def write(path, value, *, create=False, hit=lambda _: None, expected=None):
                 require(digest(read(path)) == expected, "Исходный файл изменился")
             temp.replace(checked(path))
         hit("file_replaced")
-        require(read(path) == value, "Ошибка повторного чтения файла")
+        require(read(path, max_bytes=max_bytes) == value, "Ошибка повторного чтения файла")
     finally:
         temp.unlink(missing_ok=True)
 
@@ -67,32 +69,54 @@ def profile_path(root, k, base_dir):
     return checked((folder / "base" if base_dir else folder) / (name + ".json"))
 
 
-def scan(root, loaded=None):
-    records, issues, seen = {}, {}, {}
+def _profile_files(root):
     user = profile_dir(root)
     for kind in SYSTEM:
         folder = checked(user / kind)
         for directory in (folder, checked(folder / "base")):
             for path in directory.glob("*.json"):
-                try:
-                    k = key(kind, path.stem)
-                except ValueError:
-                    issues[kind + "/(?)"] = "Недопустимое имя"
-                    continue
-                base_dir = directory != folder
-                if k.casefold() in seen:
-                    issues[k] = issues[seen[k.casefold()]] = "Несколько файлов одного имени"
-                    continue
-                seen[k.casefold()] = k
-                try:
-                    raw = read(path)
-                    payload = public(kind, raw)
-                    require(payload["name"] == path.stem, "Имя не совпадает с файлом")
-                    records[k] = dict(payload=payload, base_dir=base_dir, original=digest(raw))
-                    if loaded is not None and loaded.get(k) != base_dir:
-                        issues[k] = "Orca не загрузила этот файл"
-                except (ValueError, OSError, RecursionError):
-                    issues[k] = "Проверьте JSON, ID, версию и допустимые поля"
+                yield kind, path, directory != folder
+
+
+def _protect_parent(protected, kind, raw):
+    parent = raw.get("inherits", "") if isinstance(raw, dict) else None
+    if not isinstance(parent, str):
+        # Если зависимость прочесть нельзя, надо сохранить все базы этого типа.
+        protected.add(kind)
+    elif parent:
+        protected.add(kind + "/" + parent.casefold())
+
+
+def scan(root, loaded=None, *, protected=None):
+    """Собрать публичные поля и при необходимости защитить родителей исключённых файлов."""
+    records, issues, seen = {}, {}, {}
+    if protected is None:
+        protected = set()
+    for kind, path, base_dir in _profile_files(root):
+        try:
+            k = key(kind, path.stem)
+        except ValueError:
+            issues[kind + "/(?)"] = "Недопустимое имя"
+            protected.add(kind)
+            continue
+        if k.casefold() in seen:
+            issues[k] = issues[seen[k.casefold()]] = "Несколько файлов одного имени"
+            protected.add(kind)
+            continue
+        seen[k.casefold()] = k
+        raw = None
+        try:
+            raw = read(path)
+            payload = public(kind, raw)
+            require(payload["name"] == path.stem, "Имя не совпадает с файлом")
+            records[k] = dict(
+                payload=payload, base_dir=base_dir, original=digest(raw), modified=int(path.stat().st_mtime)
+            )
+            if loaded is not None and loaded.get(k) != base_dir:
+                issues[k] = "Orca не загрузила этот файл"
+        except (ValueError, OSError, RecursionError):
+            issues[k] = "Проверьте JSON, ID, версию и допустимые поля"
+            _protect_parent(protected, kind, raw)
     if loaded is not None:
         for k in loaded.keys() - records.keys():
             issues.setdefault(k, "В Orca есть профиль без проверенного файла")

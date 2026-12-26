@@ -5,12 +5,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from files import read, write
 from presenter import service
-from files import write, read
-from .stand import VaultMoon, install
 from presets import SYSTEM
 from scheduler import Scheduler
-from .test_engine import Stand, F, P, D, edit, loaded
+
+from .stand import VaultMoon, install
+from .test_engine import D, F, P, Stand, edit, loaded
 
 
 class Adapter(Stand):
@@ -105,6 +106,17 @@ class Adapter(Stand):
             "error", self.call("connect", mode="manual", address="http://user:example@bad.invalid")
         )
         self.assertTrue(all(b"bad.invalid" not in p.read_bytes() for p in (self.a.root / "mail").glob("*")))
+
+    def test_expired_reply_does_not_block_status(self):
+        self.page.on_message({"action": "status"})
+        service(self.router, "test")
+        path = self.page.waiting
+        for suffix in (".out", ".done"):
+            path.with_suffix(suffix).unlink()
+        count = len(self.messages)
+        self.call("status")
+        self.assertEqual(len(self.messages), count + 1)
+        self.assertTrue(self.messages[-1]["online"])
 
     def test_T06_confirm_current_conflict_through_plugin(self):
         self.call("enable", keys=[F])

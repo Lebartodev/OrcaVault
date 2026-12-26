@@ -3,20 +3,21 @@
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from pathlib import Path
 from uuid import uuid4
 
 from assets import HERE, page
-from .fixtures import prepare, fixture
-from .stand import connection, install
-from presenter import execute, service
-from files import read, scan, profile_path, write
+from files import profile_dir, profile_path, read, scan, write
 from history import revision
-from .simulator import initialize
+from presenter import execute, service, transfer
 from presets import SYSTEM
 from scheduler import Scheduler
+
+from .fixtures import fixture, prepare
+from .simulator import initialize
+from .stand import connection, install
 
 
 def host(root, printer="OV Machine", slot="one"):
@@ -57,6 +58,12 @@ class PageTests(unittest.TestCase):
         )
         self.response = execute(self.router, dict(env, **args), self.info)
         return self.response
+
+    def test_status_uses_one_disk_snapshot(self):
+        with patch("files.profile_dir", wraps=profile_dir) as directories:
+            result = self.call("status")
+        self.assertTrue(result["rows"])
+        directories.assert_called_once_with(self.root)
 
     def test_T11_dashboard_and_background(self):
         self.call("enable", keys=["process/OV Child", "filament/OV ABS"])
@@ -157,9 +164,11 @@ class PageTests(unittest.TestCase):
             c.moon.put(added["op"], added)
             return original(*args, **kwargs)
 
-        with patch.object(c, "enroll", side_effect=race):
-            with self.assertRaises(ValueError):
-                self.call("enable", keys=[k], choices={k: "local"})
+        with (
+            patch.object(c, "enroll", side_effect=race),
+            self.assertRaisesRegex(ValueError, "Данные изменились"),
+        ):
+            self.call("enable", keys=[k], choices={k: "local"})
         self.assertNotIn(k, c.by_key())
         self.assertEqual(c.inventory().latest(first["pid"])["payload"]["layer_height"], "0.35")
 
@@ -213,6 +222,103 @@ class PageTests(unittest.TestCase):
         self.assertEqual(read(path)["nozzle_temperature"], ["258"])
         self.assertTrue(c.cycle("startup", closed=True))
         self.assertEqual(read(path)["nozzle_temperature"], ["250"])
+
+    def test_edit_during_download_confirmation_requires_new_choice(self):
+        state = self.call("enable", keys=["filament/OV ABS"])
+        row = next(r for r in state["rows"] if r["pid"])
+        path = profile_path(self.root, row["key"], False)
+        write(path, dict(read(path), nozzle_temperature=["258"]))
+        self.call("status")
+
+        def edit_then_transfer(*args, **kwargs):
+            write(path, dict(read(path), filament_flow_ratio=["0.92"]))
+            transfer(*args, **kwargs)
+
+        with patch("presenter.transfer", side_effect=edit_then_transfer):
+            self.call("download", pid=row["pid"], op=row["ref"])
+        self.router = Scheduler(self.root, self.moons)
+        client = self.router.active
+        self.assertTrue(client.cycle(closed=True))
+        self.assertEqual(read(path)["filament_flow_ratio"], ["0.92"])
+        self.assertEqual(len(client.h.versions(row["pid"])), 1)
+        self.assertIn(row["key"], client.errors)
+        self.call("status")
+        self.call("download", pid=row["pid"], op=row["ref"])
+        self.assertTrue(client.cycle(closed=True))
+        self.assertEqual(read(path)["nozzle_temperature"], ["250"])
+
+    def test_upgrade_051_staged_download_keeps_local_edit(self):
+        key = "filament/OV ABS"
+        state = self.call("enable", keys=[key])
+        row = next(r for r in state["rows"] if r["pid"])
+        path = profile_path(self.root, key, False)
+        write(path, dict(read(path), nozzle_temperature=["258"]))
+        self.call("status")
+        self.call("download", pid=row["pid"], op=row["ref"])
+        old = self.router.active
+        # В 0.5.1 content хранил отвергнутую копию, а before — её контрольную сумму.
+        link = old.links[row["pid"]]
+        link.pop("replace")
+        link["content"] = read(path)
+        old.commit()
+        write(path, dict(read(path), filament_flow_ratio=["0.93"]))
+        self.router = Scheduler(self.root, self.moons)
+        result = self.call("manual")
+        self.assertIn(key, result["errors"])
+        self.assertEqual(len(result["versions"][row["pid"]]), 1)
+        self.assertEqual(read(path)["filament_flow_ratio"], ["0.93"])
+
+    def test_reselect_download_after_remote_rename(self):
+        key = "process/OV Spare"
+        state = self.call("enable", keys=[key])
+        row = next(r for r in state["rows"] if r["pid"])
+        pid = row["pid"]
+        path = profile_path(self.root, key, False)
+        write(path, dict(read(path), layer_height="0.28"))
+        self.call("status")
+        self.call("download", pid=pid, op=row["ref"])
+        write(path, dict(read(path), wall_loops="9"))
+        client = self.router.active
+        head = client.h.latest(pid)
+        data = dict(head["payload"], name="New", print_settings_id="New")
+        rename = revision(client.vault, pid, "other", client.clock(), "rename", "process", data, [head])
+        client.moon.put(rename["op"], rename)
+        self.assertIn(key, self.call("manual")["errors"])
+        with self.assertRaises(ValueError):
+            self.call("upload", pid=pid, op=rename["op"])
+        self.call("download", pid=pid, op=rename["op"])
+        self.assertTrue(client.cycle(closed=True))
+        self.assertFalse(path.exists())
+        self.assertEqual(read(profile_path(self.root, "process/New", False)), data)
+
+    def test_history_reply_can_include_local_and_remote_copies(self):
+        marker = self.root / "mail/large-1.ready"
+        write(marker.with_suffix(".in"), dict(request={"action": "status"}, host=self.info))
+        marker.touch()
+        notes = "x" * (500 * 1024)
+        snapshot = dict(versions={"p": [notes] * 31}, rows=[dict(local=notes, remote=notes)])
+        with patch("presenter.execute", return_value=snapshot):
+            service(self.router, "large")
+        self.assertGreater(marker.with_suffix(".out").stat().st_size, 16 * 1024 * 1024)
+        self.assertTrue(marker.with_suffix(".done").is_file())
+
+    def test_edit_after_choosing_remote_does_not_publish_rejected_copy(self):
+        client = self.router.active
+        key = "process/OV Spare"
+        path = profile_path(self.root, key, False)
+        remote = dict(read(path), layer_height="0.35")
+        row = revision(client.vault, uuid4().hex, "other", client.clock(), "save", "process", remote)
+        client.moon.put(row["op"], row)
+        self.call("manual")
+        self.call("enable", keys=[key], choices={key: "remote"})
+        write(path, dict(read(path), wall_loops="9"))
+        self.assertTrue(client.cycle(closed=True))
+        self.assertEqual(client.h.latest(row["pid"]), row)
+        self.assertEqual(read(path)["wall_loops"], "9")
+        self.assertIn(key, client.errors)
+        self.call("status")
+        self.call("upload", pid=row["pid"], op=row["op"])
+        self.assertEqual(client.h.latest(row["pid"])["payload"]["wall_loops"], "9")
 
     def test_generated_adapter_rejects_late_reply(self):
         install(self.root)

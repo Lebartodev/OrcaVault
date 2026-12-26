@@ -1,21 +1,71 @@
-"""Команды страницы. Решения проверяются относительно снимка, показанного пользователю."""
+"""Снимок страницы и проверка подтверждённых действий."""
 
+from client import RESELECT, label
 from files import scan
-from client import label
 from history import DELETED
 from presets import digest, require
 from rules import same
 
 
-def view(c, generation, snapshot=None):
-    h, local, issues = snapshot if snapshot is not None else (c.h, *scan(c.root))
-    issues = issues.copy()
+def plan_stamp(client, generation, history, local, issues):
+    """Связать выбор с конкретными файлами и ревизиями, исключив часы, лог и статистику."""
+    files = {k: (item["original"], item["base_dir"]) for k, item in local.items()}
+    server = None
+    if history:
+        heads = {pid: [history.rows[ref]["checksum"] for ref in refs] for pid, refs in history.tips.items()}
+        server = [heads, history.errors, history.gone, history.limit]
+    return digest(
+        [
+            generation,
+            client.vault,
+            files,
+            issues,
+            server,
+            client.by_key(),
+            client.errors,
+            client.conflicts,
+            client.missing,
+            sorted(client.pending),
+            [job["row"]["op"] for job in client.queue],
+        ]
+    )
+
+
+def check_plan(client, generation, stamp):
+    def verify(history, local, issues):
+        current = plan_stamp(client, generation, history, local, issues)
+        require(stamp == current, "Данные изменились. Обновите список")
+
+    return verify
+
+
+def row_state(client, pid, queued, error, local, remote):
+    if pid in client.conflicts:
+        return "conflict"
+    if pid in client.missing:
+        return "missing"
+    if pid in queued:
+        return "queued"
+    if error and error != RESELECT:
+        return "error"
+    if pid in client.pending:
+        return "pending"
+    if local and remote:
+        return "same" if same(local, remote) else "different"
+    return "local" if local else "remote"
+
+
+def view(c, generation):
+    history = c.h
+    local, issues = scan(c.root)
+    stamp = plan_stamp(c, generation, history, local, issues)
     ids = c.by_key()
+    queued = {job["row"]["pid"] for job in c.queue}
     remote, versions, trash, locked = {}, {}, [], set()
-    if h:
-        for pid in h.tips:
-            row = h.latest(pid)
-            versions[pid] = h.versions(pid)
+    if history:
+        for pid in history.tips:
+            row = history.latest(pid)
+            versions[pid] = history.versions(pid)
             if not row:
                 continue
             if row["event"] in DELETED:
@@ -25,25 +75,17 @@ def view(c, generation, snapshot=None):
                 locked.add(row["dep"])
             k = c.links.get(pid, {}).get("key", label(row))
             try:
-                remote[k] = dict(row, payload=h.effective(row))
+                remote[k] = (row, history.effective(row))
             except ValueError as exc:
                 issues[k] = str(exc)
+
     rows = []
     for k in sorted(local.keys() | issues.keys() | ids.keys() | remote.keys()):
-        row, pid = remote.get(k), ids.get(k)
-        left = local.get(k, {}).get("payload")
-        right = row and row["payload"]
-        status = (
-            "Совпадают"
-            if same(left, right)
-            else "Различаются"
-            if left and right
-            else ("Только на ПК" if left else "Только на сервере")
-        )
-        if pid in c.pending:
-            status = "Ожидает перезапуска"
-        if any(j["row"]["pid"] == pid for j in c.queue):
-            status = "В очереди"
+        pid = ids.get(k)
+        disk = local.get(k, {})
+        left = disk.get("payload")
+        head, right = remote.get(k, ({}, None))
+        error = c.errors.get(k) or issues.get(k)
         rows.append(
             dict(
                 key=k,
@@ -51,13 +93,15 @@ def view(c, generation, snapshot=None):
                 local=left,
                 remote=right,
                 locked=pid in locked,
-                status=c.errors.get(k, issues.get(k, status)),
-                ref=row and row["op"],
-                history=pid or (row and row["pid"]),
+                state=row_state(c, pid, queued, error, left, right),
+                error=error,
+                ref=head.get("op"),
+                history=pid or head.get("pid"),
                 missing=pid in c.missing,
+                at=max(head.get("at", 0), disk.get("modified", 0)) or None,
+                version=head.get("depth"),
             )
         )
-    stamp = digest([generation, c.vault, rows, c.conflicts, trash, h.limit if h else None])
     return dict(
         bound=True,
         online=c.online,
@@ -68,7 +112,7 @@ def view(c, generation, snapshot=None):
         rows=rows,
         offers=c.s["offers"],
         conflicts=c.conflicts,
-        limit=h.limit if h else 25,
+        limit=history.limit if history else 25,
         versions=versions,
         trash=trash,
         log=[list(r) for r in c.store.recent()],
@@ -78,13 +122,3 @@ def view(c, generation, snapshot=None):
         retry=c.s["retry"],
         last=c.s["last_ok"],
     )
-
-
-def check_plan(c, generation, stamp):
-    def verify(history, local, issues):
-        require(
-            stamp == view(c, generation, (history, local, issues))["stamp"],
-            "Данные изменились. Обновите список",
-        )
-
-    return verify

@@ -1,10 +1,16 @@
-"""Воспроизводимый установочный архив 0.5.1 без локальных данных и снимков."""
+"""Воспроизводимый установочный архив без локальных данных и снимков."""
 
+import sys
 from hashlib import sha256
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sync"))
+
+from assets import HERE, VERSION
+
+ROOT = HERE.parent
+
 ENGINE = ("rules", "presets", "files", "history", "client", "store", "scheduler", "bridge", "transport")
 UI = (
     "adapter.py",
@@ -26,7 +32,7 @@ def build():
         paths[key] = ROOT / key
     for name in UI:
         paths["ui/" + name] = ROOT / "ui" / name
-    target = ROOT / "dist/OrcaVault-0.5.1.zip"
+    target = ROOT / f"dist/OrcaVault-{VERSION}.zip"
     target.parent.mkdir(exist_ok=True)
     with ZipFile(target, "w") as archive:
         for name, path in paths.items():

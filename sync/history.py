@@ -1,9 +1,9 @@
 """Граф ревизий каждого UUID. Ссылки наследования хранятся отдельно от parents."""
 
-from uuid import uuid4, uuid5, UUID
+from uuid import UUID, uuid4, uuid5
 
 from presets import SYSTEM, digest, key, require, uid, validate
-from rules import common_base, frontier, merge
+from rules import ancestors, common_base, frontier, merge
 
 LIMITS = (10, 25, 50, 100, 0)
 DAYS30 = 30 * 86400
@@ -78,37 +78,48 @@ class History:
         self.limit = items.get("limit", 25)
         require(type(self.limit) is int and self.limit in LIMITS, "Неверный лимит истории")
         self.rows, self.graph, self.tips, self.errors, self.gone = {}, {}, {}, {}, {}
-        self.cut = {}
+        self.cut, self.restorations, self.names = {}, {}, {}
+        self._read(items)
+        self._build_graph()
+        self._index_names()
+
+    def _read(self, items):
         for op, row in items.items():
             if op in ("meta", "limit"):
                 continue
             require(isinstance(row, dict), "Повреждена запись БД")
             pid = uid(row["pid"])
             if op == "gone_" + pid:
-                require(row["mode"] in DELETED and row["vault"] == vault, "Неверный маркер")
+                require(row["mode"] in DELETED and row["vault"] == self.vault, "Неверный маркер")
                 self.gone[pid] = row["mode"]
                 continue
             try:
                 if op.startswith("cut_"):
                     ref = uid(op[4:])
                     require(
-                        row["vault"] == vault
+                        row["vault"] == self.vault
                         and type(row["depth"]) is int
                         and all(uid(p) for p in row["parents"]),
                         "Неверная граница истории",
                     )
                     self.cut[ref] = row
                 else:
-                    check(row, vault, op)
+                    check(row, self.vault, op)
                     self.rows[op] = row
             except (TypeError, KeyError, ValueError, AttributeError):
                 self.errors[pid] = "Повреждена серверная ревизия"
+
+    def _build_graph(self):
         combined = {**self.rows, **self.cut}
         for op, row in combined.items():
             pid = row["pid"]
             if pid in self.gone:
                 continue
             parents = row["parents"]
+            if row.get("event") == "restore" and any(
+                combined.get(ref, {}).get("event") == "detach" for ref in parents
+            ):
+                self.restorations.setdefault(pid, set()).add(op)
             if any(
                 p not in combined or combined[p]["pid"] != pid or combined[p]["depth"] >= row["depth"]
                 for p in parents
@@ -123,7 +134,8 @@ class History:
                 self.tips[pid] = refs
         for op in self.cut:
             self.rows.pop(op, None)
-        self.names = {}
+
+    def _index_names(self):
         for pid, refs in self.tips.items():
             for ref in refs:
                 row = self.rows[ref]
@@ -141,9 +153,39 @@ class History:
 
     def versions(self, pid):
         return sorted(
-            (r for r in self.rows.values() if r["pid"] == pid),
+            (self.rows[op] for op in self.graph.get(pid, {}) if op in self.rows),
             key=lambda r: (r["depth"], r["at"], r["op"]),
             reverse=True,
+        )
+
+    def detached_since(self, pid, base):
+        """Восстановление из корзины не возобновляет обмен на отключённом ПК."""
+        head = self.latest(pid)
+        if head and head["event"] == "detach":
+            return True
+        if pid not in self.restorations:
+            return False
+        # Спорное отключение в одной ветке решает пользователь.
+        graph = self.graph[pid]
+        known = ancestors(graph, base["op"]) if base else set()
+        restored = self.restorations[pid] - known
+        for tip in self.tips[pid]:
+            if not restored:
+                return False
+            restored &= ancestors(graph, tip)
+        return bool(restored)
+
+    def continues_rename(self, row):
+        """Разрешить завершение записи, если новая версия продолжает то же переименование."""
+        pid = row["pid"]
+        head = self.latest(pid)
+        return bool(
+            head
+            and head["payload"]
+            and head["name"] == row["name"]
+            and head["kind"] == row["kind"]
+            and head["folder"] == row["folder"]
+            and row["op"] in ancestors(self.graph[pid], head["op"])
         )
 
     def effective(self, row):
@@ -171,7 +213,11 @@ class History:
                 return None
             if row["event"] in DELETED:
                 return {"deleted": row["event"]}
-            return dict(row["payload"], _parent=row["dep"])
+            payload = row["payload"].copy()
+            if "inherits" in payload:
+                # Имя и UUID родителя выбираются вместе, даже если изменилось только имя.
+                payload["inherits"] = [payload["inherits"], row["dep"]]
+            return payload
 
         old, left, right = map(data, (base, a, b))
         if left != right and any(v and "deleted" in v for v in (old, left, right)):
@@ -193,10 +239,37 @@ class History:
                 [a, b],
                 folder=a["folder"],
             ), None
-        dep = payload.pop("_parent")
+        dep = None
+        if "inherits" in payload:
+            payload["inherits"], dep = payload["inherits"]
         return revision(
             self.vault, pid, "merge", 0, "merge", a["kind"], payload, [a, b], dep, a["folder"]
         ), None
+
+
+def _mark_expired(moon, h, now, hit, current):
+    for pid, refs in h.tips.items():
+        if not current():
+            return
+        if len(refs) != 1:
+            continue
+        latest = h.latest(pid)
+        if latest["event"] in DELETED:
+            if now - latest["at"] >= DAYS30:
+                marker = dict(vault=moon.vault, pid=pid, mode=latest["event"])
+                moon.put("gone_" + pid, marker)
+                hit("gone_marker")
+                h.gone[pid] = latest["event"]
+            continue
+        if h.limit:
+            for row in h.versions(pid)[h.limit :]:
+                if not current():
+                    return
+                op = row["op"]
+                marker = {k: row[k] for k in ("vault", "pid", "parents", "depth", "event")}
+                moon.put("cut_" + op, marker)
+                hit("cut_marker")
+                h.cut[op] = marker
 
 
 def cleanup(moon, now, hit, current=lambda: True):
@@ -207,28 +280,7 @@ def cleanup(moon, now, hit, current=lambda: True):
         if h.errors:
             return 0
         count = 0
-        for pid, refs in h.tips.items():
-            if not current():
-                return count
-            if len(refs) != 1:
-                continue
-            latest = h.latest(pid)
-            if latest["event"] in DELETED:
-                if now - latest["at"] >= DAYS30:
-                    marker = dict(vault=moon.vault, pid=pid, mode=latest["event"])
-                    moon.put("gone_" + pid, marker)
-                    hit("gone_marker")
-                    h.gone[pid] = latest["event"]
-                continue
-            if h.limit:
-                for row in h.versions(pid)[h.limit :]:
-                    if not current():
-                        return count
-                    op = row["op"]
-                    marker = {k: row[k] for k in ("vault", "pid", "parents", "depth")}
-                    moon.put("cut_" + op, marker)
-                    hit("cut_marker")
-                    h.cut[op] = marker
+        _mark_expired(moon, h, now, hit, current)
         for op, row in db.items():
             if not current():
                 return count

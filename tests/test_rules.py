@@ -1,8 +1,49 @@
 import unittest
-from rules import merge, order, frontier, common_base
+from uuid import uuid4
+
+from history import History, revision
+from rules import common_base, frontier, merge, order
+
+from .fixtures import fixture
 
 
 class ThreeWay(unittest.TestCase):
+    def test_parent_name_and_id_are_one_choice(self):
+        vault, pid = uuid4().hex, uuid4().hex
+        rows = {}
+
+        def save(profile, name, parents=(), parent=None):
+            payload = fixture("process", name)
+            if parent:
+                payload["inherits"] = parent["name"]
+            row = revision(
+                vault,
+                profile,
+                "other",
+                1,
+                "save",
+                "process",
+                payload,
+                parents,
+                dep=parent and parent["pid"],
+                folder=not parent,
+            )
+            rows[row["op"]] = row
+            return row
+
+        original, x, y = [save(uuid4().hex, name) for name in ("Original", "X", "Y")]
+        base = save(pid, "Child", parent=original)
+        save(pid, "Child", [base], x)
+        save(pid, "Child", [base], y)
+        history = History(rows, vault)
+        _, conflict = history.combine(pid)
+        self.assertEqual(list(conflict["fields"]), ["inherits"])
+        for side, ref in zip(("left", "right"), history.tips[pid], strict=True):
+            merged, conflict = history.combine(pid, {"inherits": side})
+            self.assertIsNone(conflict)
+            self.assertEqual(merged["dep"], rows[ref]["dep"])
+            self.assertEqual(history.effective(merged)["inherits"], rows[ref]["payload"]["inherits"])
+
     def test_independent_and_conflicting(self):
         base = dict(temp=["250"], flow="0.98", pa="0.035")
         a = dict(base, temp=["255"], pa="0.040")
@@ -21,7 +62,7 @@ class ThreeWay(unittest.TestCase):
         self.assertEqual(result, {"new": None})
         self.assertEqual(set(disputes), {"opt", "arr", "code"})
         self.assertFalse(disputes["opt"]["left"]["present"])
-        self.assertEqual(merge(base, a, b, {k: "left" for k in disputes}), (a, {}))
+        self.assertEqual(merge(base, a, b, dict.fromkeys(disputes, "left")), (a, {}))
 
     def test_without_base_and_identical(self):
         self.assertTrue(merge(None, {"a": 1}, {"b": 2})[1])

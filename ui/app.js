@@ -138,7 +138,8 @@ function receive(msg){
  if(msg.hello){info=msg;appearance();send('status');return}
  const switched=info.active!==msg.active||model.bound&&(model.vault!==msg.vault||model.generation!==msg.generation);
  const before=JSON.stringify(model);
- if(switched){reset();$('dialog').close();hideMenu();$('feedback').hidden=true}
+ if(switched||model.stamp!==msg.stamp){$('dialog').close();hideMenu()}
+ if(switched){reset();$('feedback').hidden=true}
  model=msg;info={...info,active:msg.active,slot:msg.slot,language:msg.language||info.language};
  pref=msg.prefs||pref;appearance();
  if(waiting&&!switched&&waiting.vault===msg.vault&&waiting.generation===msg.generation){
@@ -163,7 +164,7 @@ function render(){
   const b=btn(k,k,()=>go(k),'flat');b.title=t(k);b.setAttribute('aria-label',t(k));
   if(section===k)b.setAttribute('aria-current','page');return b
  }));
- $('build').replaceChildren(tag('sim','neutral'),box('small','v0.5.1'));
+ $('build').replaceChildren(tag('sim','neutral'),box('small','v__VERSION__'));
  const state=!model.bound?tag('unbound','neutral','connection'):model.online?tag('online','green','check'):tag('offline','red','warning');
  $('head').replaceChildren(tile('machine'),box('ell',el('strong','',info.active||'—'),box('ell',small(model.bound?'Moonraker · '+model.address:'Moonraker'))),state,syncButton());
  const notes=$('alerts');notes.replaceChildren();

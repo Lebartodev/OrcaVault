@@ -13,10 +13,11 @@ from uuid import uuid4
 
 from client import Client
 from files import profile_path, read, scan, write
-from .fixtures import fixture
 from presets import SYSTEM
-from .simulator import Handler, initialize
 from transport import RemoteMoon
+
+from .fixtures import fixture
+from .simulator import Handler, initialize
 
 
 def check(ok, message):

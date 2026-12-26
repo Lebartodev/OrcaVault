@@ -1,4 +1,4 @@
-"""Изолированное окружение страницы 0.5.1. Движок берётся из соседнего sync."""
+"""Изолированное окружение страницы. Движок берётся из соседнего sync."""
 
 import argparse
 import os
@@ -11,12 +11,13 @@ from pathlib import Path
 from uuid import uuid4
 
 from assets import PLUGIN, render_plugin
-from presenter import service, Presence
-from transport import Moon
-from .fixtures import CLIENTS, prepare, fixture
 from files import checked, profile_path, read, write
+from presenter import Presence, service
 from presets import require, uid
 from scheduler import Scheduler
+from transport import Moon
+
+from .fixtures import CLIENTS, fixture, prepare
 from .simulator import initialize, stand
 
 WORK = Path(__file__).resolve().parent / ".work"

@@ -113,7 +113,9 @@ def private_field(field):
         name in PRIVATE
         or bool(LOCAL_FIELD.search(name))
         or bool(re.search(r"(?:^|_)(?:jwt|bearer|auth|oauth|key|ssh|passphrase)(?:_|$)", name))
-        or compact.endswith(("token", "apikey", "authkey", "sshkey", "accesskey", "privatekey", "jwt"))
+        or compact.endswith(
+            ("accesscode", "token", "apikey", "authkey", "sshkey", "accesskey", "privatekey", "jwt")
+        )
     )
 
 

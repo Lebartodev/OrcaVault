@@ -3,18 +3,19 @@
 import json
 import sys
 import tempfile
-from uuid import uuid4
 from contextlib import ExitStack
 from pathlib import Path
+from uuid import uuid4
 
 from assets import page
-from files import write, read
+from files import read, write
+from presenter import execute
+from scheduler import Scheduler
+
 from .fixtures import prepare
+from .sample import seed
 from .simulator import initialize
 from .stand import connection
-from .sample import seed
-from scheduler import Scheduler
-from presenter import execute
 from .test_ui import host
 
 

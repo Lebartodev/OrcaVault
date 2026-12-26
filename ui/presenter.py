@@ -3,10 +3,11 @@
 import json
 import time
 
-from bridge import check_plan, view as engine_view
-from files import read, scan, write, profile_path
-from client import label
-from history import DELETED, revision
+from bridge import check_plan
+from bridge import view as engine_view
+from client import RESELECT, label
+from files import read, scan, write
+from history import revision
 from presets import FIELDS, SYSTEM, commands, require, uid
 from rules import same
 from transport import Offline, RemoteMoon
@@ -48,35 +49,10 @@ class ConnectedMoon(Presence, RemoteMoon):
 
 def view(c, generation, host):
     state = engine_view(c, generation)
-    local, issues = scan(c.root)
     by_key = {row["key"]: row for row in state["rows"]}
     for k, row in by_key.items():
-        pid = row["pid"]
         kind = k.split("/")[0]
-        head = c.h.latest(row["history"]) if c.h else None
-        # Не показывать ложное «Только на ПК» для спорных ветвей.
-        queued = any(job["row"]["pid"] == pid for job in c.queue)
-        error = c.errors.get(k) or issues.get(k)
         left, right = row["local"], row["remote"]
-        status = (
-            "conflict"
-            if pid in c.conflicts
-            else "missing"
-            if row["missing"]
-            else "queued"
-            if queued
-            else "error"
-            if error
-            else "pending"
-            if pid in c.pending
-            else "same"
-            if same(left, right)
-            else "different"
-            if left and right
-            else "local"
-            if left
-            else "remote"
-        )
         payload = left or right or {}
         base, seen = {}, set()
         name = payload.get("inherits")
@@ -93,11 +69,7 @@ def view(c, generation, host):
         # Панель сравнивает только видимые поля и параметры, запрошенные у Host.
         base = {k: v for k, v in base.items() if k in payload or k in FIELDS[kind]}
         row["code"] = dict(local=list(commands(left)), remote=list(commands(right)))
-        stamp = head["at"] if head else None
-        if k in local:
-            path = profile_path(c.root, k, local[k]["base_dir"])
-            stamp = max(stamp or 0, int(path.stat().st_mtime))
-        row.update(state=status, error=error, parent=base, version=head and head["depth"], at=stamp)
+        row["parent"] = base
     state.update(
         devices=c.moon.devices,
         device=c.device,
@@ -110,20 +82,19 @@ def view(c, generation, host):
     return state
 
 
-def transfer(c, req):
+def transfer(c, req, disk, bad):
     """Подтверждённое направление для уже связанных копий."""
     pid = req["pid"]
     link, head = c.links[pid], c.h.latest(pid)
     k = link["key"]
-    disk, bad = scan(c.root)
     require(
         head
         and head["payload"]
         and head["op"] == req["op"]
-        and label(head) == k
+        and (label(head) == k or (req["action"] == "download" and head["kind"] == k.split("/")[0]))
         and k not in bad
         and k in disk
-        and k not in c.errors
+        and c.errors.get(k) in (None, RESELECT)
         and not any(j["row"]["pid"] == pid for j in c.queue)
         and c.pending.get(pid, {}).get("phase", "staged") == "staged",
         "Повторите сверку",
@@ -146,9 +117,9 @@ def transfer(c, req):
             head["folder"],
         )
         c.queue_row(rev, local)
+        link.pop("replace", None)
     else:
-        # Не публиковать выбранную для замены локальную копию в capture().
-        link.update(content=local, base=head)
+        link["replace"] = disk[k]["original"]
     c.pending.pop(pid, None)
     c.log("Подтверждено · " + req["action"], k)
     c.commit()
@@ -165,12 +136,107 @@ def preferences(root, req):
     return read(path) if path.exists() else dict(lang="auto", theme="auto")
 
 
+def connect(router, req, host):
+    """Проверить привязку до первой синхронизации с выбранным принтером."""
+    slot = req["slot"]
+    mode = req.get("mode", "orca")
+    require(
+        slot in router.moons and (slot == host["slot"] or (mode == "manual" and not host["slot"])),
+        "Адрес не совпадает с активным принтером",
+    )
+    if not isinstance(router.moons[slot], RemoteMoon):
+        require(set(SYSTEM).issubset(host["systems"]), "Не подтверждены системные базы стенда")
+    router.select(slot, host["active"], mode=mode)
+    client = router.active
+    client.host(host["systems"], host["dirty"], host["loaded"])
+    router.host(host)
+    client.cycle("connect")
+    return client
+
+
+def change_profile(c, req, local, issues):
+    """Исполнить одну команду по проверенному снимку."""
+    match req["action"]:
+        case "review_code":
+            c.approve_code(req["pid"], req["token"], True)
+        case "upload" | "download":
+            transfer(c, req, local, issues)
+        case "remove_remote":
+            pid = req["pid"]
+            head = c.h.latest(pid)
+            require(
+                pid not in c.links
+                and head
+                and head["payload"]
+                and head["op"] == req["op"]
+                and not c.dependents(pid, c.h),
+                "Отключение нужного родителя запрещено",
+            )
+            c.queue_row(
+                revision(
+                    c.vault,
+                    pid,
+                    c.device,
+                    c.clock(),
+                    "detach",
+                    head["kind"],
+                    None,
+                    [head],
+                    folder=head["folder"],
+                )
+            )
+            c.commit()
+        case "drop" | "detach" | "keep":
+            c.decide_remove(req["pids"], req["action"], True, req["expected"])
+        case "rename":
+            c.rename(req["pid"], req["name"], req["op"], True)
+        case "resolve":
+            c.resolve(req["pid"], req["refs"], req["choices"])
+        case "restore":
+            source = c.h.rows[req["op"]]
+            k = label(source)
+            require(
+                c.h.names.get(k.casefold(), req["pid"]) == req["pid"]
+                and c.by_key().get(k, req["pid"]) == req["pid"],
+                "Это имя занято",
+            )
+            c.h.effective(source)
+            c.restore(req["pid"], req["op"], req["expected"], True)
+        case "limit":
+            require(getattr(c.moon, "can_compact", True), "Очистка отключена")
+            c.set_limit(req["limit"], True)
+        case _:
+            raise ValueError("Неизвестная команда")
+
+
+def apply_request(client, generation, req):
+    action = req["action"]
+    require(client.current() and req["generation"] == generation, "Сменился принтер")
+    if action == "dismiss":
+        client.s["offers"].pop(req["id"], None)
+        client.commit()
+        return
+    require(
+        client.online and req.get("confirmed") and not client.dirty,
+        "Проверьте связь, правки и подтверждение",
+    )
+    verify = check_plan(client, generation, req["stamp"])
+    if action == "enable":
+        client.enroll(req["keys"], req.get("choices"), verify=verify)
+    else:
+        history = client.inventory()
+        local, issues = scan(client.root)
+        verify(history, local, issues)
+        client.h = history
+        change_profile(client, req, local, issues)
+    client.cycle(action)
+
+
 def execute(router, req, host):
     action = req["action"]
     if host.get("mismatch"):
         router.select(None, host["active"])
-        if action == "connect":
-            raise ValueError("Адрес не привязан или не совпадает с принтером")
+        require(action != "connect", "Адрес не привязан или не совпадает с принтером")
     info = dict(
         prefs=preferences(router.root, req),
         language=host["language"],
@@ -178,98 +244,18 @@ def execute(router, req, host):
         slot=host["slot"],
     )
     if action == "connect":
-        slot = req["slot"]
-        require(
-            slot in router.moons and (host["slot"] is None or slot == host["slot"]),
-            "Адрес не совпадает с активным принтером",
-        )
-        if not isinstance(router.moons[slot], RemoteMoon):
-            require(set(SYSTEM).issubset(host["systems"]), "Не подтверждены системные базы стенда")
-        router.select(slot, host["active"])
-        c = router.active
-        c.host(host["systems"], host["dirty"], host["loaded"])
-        router.host(host)
-        c.cycle("connect")
+        client = connect(router, req, host)
     else:
         router.host(host)
-        c = router.active
-        if not c:
+        client = router.active
+        if not client:
             return dict(bound=False, **info)
         if action == "manual":
-            c.cycle()
+            client.cycle()
         elif action not in ("status", "prefs"):
-            require(c.current() and req["generation"] == router.generation, "Сменился принтер")
-            if action != "dismiss":
-                require(
-                    c.online and req.get("confirmed") and not c.dirty,
-                    "Проверьте связь, правки и подтверждение",
-                )
-                c.h = c.inventory()
-                require(
-                    req["stamp"] == engine_view(c, router.generation)["stamp"],
-                    "Данные изменились. Обновите список",
-                )
-            if action == "enable":
-                c.enroll(
-                    req["keys"], req.get("choices"), verify=check_plan(c, router.generation, req["stamp"])
-                )
-            elif action == "review_code":
-                c.approve_code(req["pid"], req["token"], True)
-            elif action in ("upload", "download"):
-                transfer(c, req)
-            elif action == "remove_remote":
-                pid = req["pid"]
-                head = c.h.latest(pid)
-                require(
-                    pid not in c.links
-                    and head
-                    and head["payload"]
-                    and head["op"] == req["op"]
-                    and not c.dependents(pid, c.h),
-                    "Отключение нужного родителя запрещено",
-                )
-                c.queue_row(
-                    revision(
-                        c.vault,
-                        pid,
-                        c.device,
-                        c.clock(),
-                        "detach",
-                        head["kind"],
-                        None,
-                        [head],
-                        folder=head["folder"],
-                    )
-                )
-                c.commit()
-            elif action in ("drop", "detach", "keep"):
-                c.decide_remove(req["pids"], action, True, req["expected"])
-            elif action == "rename":
-                c.rename(req["pid"], req["name"], req["op"], True)
-            elif action == "resolve":
-                c.resolve(req["pid"], req["refs"], req["choices"])
-            elif action == "restore":
-                source = c.h.rows[req["op"]]
-                k = label(source)
-                require(
-                    c.h.names.get(k.casefold(), req["pid"]) == req["pid"]
-                    and c.by_key().get(k, req["pid"]) == req["pid"],
-                    "Это имя занято",
-                )
-                c.h.effective(source)
-                c.restore(req["pid"], req["op"], req["expected"], True)
-            elif action == "limit":
-                require(getattr(c.moon, "can_compact", True), "Очистка отключена")
-                c.set_limit(req["limit"], True)
-            elif action == "dismiss":
-                c.s["offers"].pop(req["id"], None)
-                c.commit()
-            else:
-                raise ValueError("Неизвестная команда")
-            if action != "dismiss":
-                c.cycle(action)
-    require(c.current(), "Подключение сменилось")
-    return dict(view(c, router.generation, host), **info)
+            apply_request(client, router.generation, req)
+    require(client and client.current(), "Подключение сменилось")
+    return dict(view(client, router.generation, host), **info)
 
 
 def service(router, run):
@@ -291,7 +277,8 @@ def service(router, run):
                     error=str(exc) if type(exc) is ValueError else "Проверьте связь и данные стенда"
                 )
             try:
-                write(marker.with_suffix(".out"), reply)
+                # История и обе копии профиля могут вместе превышать лимит одного файла.
+                write(marker.with_suffix(".out"), reply, max_bytes=64 * 1024 * 1024)
             except (ValueError, RecursionError):
                 write(marker.with_suffix(".out"), dict(error="Слишком большой или повреждённый снимок"))
             marker.with_suffix(".done").touch()

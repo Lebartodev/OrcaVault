@@ -1,4 +1,4 @@
-"""OrcaVault 0.5.1 для Windows. Выберите конкретный каталог данных OrcaSlicer."""
+"""OrcaVault для Windows. Выберите конкретный каталог данных OrcaSlicer."""
 
 import argparse
 import getpass
@@ -15,14 +15,13 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sync"))
 
-from assets import PLUGIN, render_plugin
+from assets import PLUGIN, VERSION, render_plugin
 from files import checked, profile_dir, read, write
 from presenter import ConnectedMoon, service
 from presets import key, require, uid
 from scheduler import Scheduler
 from transport import MissingItem, Offline, RemoteMoon
 
-VERSION = "0.5.1"
 AUTH = ("trusted", "api-key", "jwt")
 
 
@@ -104,7 +103,7 @@ def install(data, account):
     profiles = checked(data / "user" / account)
     require(profiles.is_dir(), "Папка профилей недоступна")
     ensure_closed()
-    plugin, state = plugin_files(root)
+    plugin, _ = plugin_files(root)
     marker = checked(root / "installation.json")
     intent = checked(root / "install.pending.json")
     if not root.exists():
@@ -207,16 +206,23 @@ class LiveRouter(Scheduler):
         self.unconfirmed = set(checked(root / "mail").glob("*.switch"))
         super().__init__(root, moons, **kwargs)
 
-    def select(self, slot, printer):
+    def select(self, slot, printer, *, mode=None):
         self.ready = False
-        super().select(slot, printer)
+        super().select(slot, printer, mode=mode)
+
+    def matches(self, host, slot):
+        if host.get("mismatch"):
+            return False
+        if host["slot"] is None:
+            return host["active"] in self.manual
+        return host["slot"] == slot
 
     def host(self, host):
-        name, slot = host["active"], host["slot"]
-        if self.printer != name or (slot and self.slot != slot):
+        name = host["active"]
+        if self.printer != name or (self.active and not self.matches(host, self.slot)):
             self.select(None, name)
         known = self.known.get(name)
-        if not host.get("mismatch") and not self.active and known and slot in (None, known):
+        if not self.active and known and self.matches(host, known):
             self.select(known, name)
         super().host(host)
         if self.active:
@@ -231,8 +237,7 @@ class LiveRouter(Scheduler):
         if (
             envelope["event"] == "PresetSelected"
             or name != self.printer
-            or envelope["mismatch"]
-            or envelope["slot"] not in (None, self.slot)
+            or not self.matches(envelope, self.slot)
         ):
             self.select(None, None)
             return
@@ -310,7 +315,7 @@ def apply(root):
         return len(c.pending)
 
 
-def main():
+def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     actions = parser.add_subparsers(dest="action", required=True)
     for name in ("install", "uninstall", "check", "init-vault", "bind", "serve", "apply"):
@@ -328,7 +333,11 @@ def main():
             cmd.add_argument("--confirm-create", action="store_true", required=True)
         if name in ("serve", "apply"):
             cmd.add_argument("--allow-sync", action="store_true", required=True)
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
     action = args.action
     if action in ("check", "init-vault"):
         moon = RemoteMoon(args.url, writable=action == "init-vault", **credentials(args.url, args.auth))

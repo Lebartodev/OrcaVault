@@ -9,12 +9,13 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import manage
-from files import read, write, scan, profile_dir, profile_path
-from .fixtures import fixture, prepare
+from files import profile_dir, profile_path, read, scan, write
 from presenter import service
 from presets import SYSTEM
-from .simulator import initialize, stand
 from transport import RemoteMoon
+
+from .fixtures import fixture, prepare
+from .simulator import initialize, stand
 
 NAME = "Деталь 0.18 (ABS)"
 KEY = "process/" + NAME
@@ -120,9 +121,8 @@ class Installed(unittest.TestCase):
         manage.install(data, "default")
         self.assertFalse(read(state)["enabled"])
         self.assertEqual(manage.installed(root)["device"], record["device"])
-        with manage.session(root):
-            with self.assertRaisesRegex(ValueError, "исполнитель"):
-                manage.uninstall(root)
+        with manage.session(root), self.assertRaisesRegex(ValueError, "исполнитель"):
+            manage.uninstall(root)
         self.assertFalse((root / "session.json").exists())
         manage.uninstall(root)
         self.assertFalse(plugin.exists() or state.exists())
@@ -272,6 +272,42 @@ class Installed(unittest.TestCase):
         with self.assertRaises(ValueError):
             manage.apply(root)
 
+    def test_late_reply_is_ignored_when_only_address_changes(self):
+        root = self.pair("A")
+        with manage.session(root) as worker:
+            page = page_for(root, self.url)
+            self.send(page, worker, "connect", mode="orca")
+            page.on_message({"action": "status"})
+            service(*worker)
+            page.current.address = ""
+            page.on_message({"action": "poll"})
+            self.assertFalse(page.replies[-1]["bound"])
+            self.assertNotIn("rows", page.replies[-1])
+
+    def test_empty_host_address_requires_explicit_manual_binding(self):
+        root = self.pair("A")
+        with manage.session(root) as worker:
+            page = page_for(root, self.url)
+            self.send(page, worker, "connect", mode="orca")
+            self.send(page, worker, "enable", keys=[KEY])
+            path = profile_path(root, KEY, False)
+            write(path, dict(read(path), layer_height="0.23"))
+            before = list(self.server.posts)
+            page.current.address = ""
+            page.on_lifecycle_event(page.saved, SimpleNamespace(name=NAME, msg="overwrite"))
+            self.assertFalse(worker[0].active.current())
+            service(*worker)
+            self.assertFalse(self.send(page, worker, "status")["bound"])
+            self.assertEqual(self.server.posts, before)
+        with self.assertRaises(ValueError):
+            manage.apply(root)
+        with manage.session(root) as worker:
+            page = page_for(root, "")
+            self.assertTrue(self.send(page, worker, "connect", mode="manual", address=self.url)["online"])
+            self.assertGreater(len(self.server.posts), len(before))
+        with manage.session(root) as worker:
+            self.assertTrue(self.send(page_for(root, ""), worker, "status")["online"])
+
     def test_interrupted_install_can_resume_without_replacing_foreign_files(self):
         data = self.home / "A"
 
@@ -324,10 +360,8 @@ class Installed(unittest.TestCase):
 
             scope["snapshot"] = unavailable
             self.assertIn(KEY, self.send(page, worker, "manual")["errors"])
-        try:
+        with self.assertRaisesRegex(ValueError, "профили отложены"):
             manage.apply(root)
-        except ValueError:
-            pass
         db = RemoteMoon(self.url, self.vault).inventory()
         self.assertNotIn("invalid", str([x.get("payload", {}).get("layer_height") for x in db.values()]))
         write(path, dict(read(path), layer_height="0.29"))

@@ -8,6 +8,7 @@ from presets import FIELDS, SYSTEM
 
 HERE = Path(__file__).resolve().parent
 PLUGIN = "orca_plugins/orcavault"
+VERSION = "0.5.2"
 
 
 def page():
@@ -20,12 +21,13 @@ def page():
         source("page.html")
         .replace("/*style*/", source("theme.css"))
         .replace("/*messages*/", json.dumps(locales, ensure_ascii=False).replace("<", "\\u003c"))
-        .replace("/*script*/", source("app.js"))
+        .replace("/*script*/", source("app.js").replace("__VERSION__", VERSION))
     )
 
 
 def render_plugin(root, profiles, *, installed=False):
     code = (HERE / "adapter.py").read_text(encoding="utf-8")
+    code = code.replace("__VERSION__", VERSION)
     code = code.replace('"__ROOT__"', repr(root.as_posix())).replace('"__SYSTEM__"', repr(SYSTEM))
     code = code.replace('"__PROFILES__"', repr(profiles.as_posix())).replace(
         '"__INSTALLED__"', repr(installed)

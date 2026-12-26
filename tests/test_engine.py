@@ -9,11 +9,12 @@ from uuid import uuid4
 
 from client import Client
 from files import profile_path, read, scan, write
-from .fixtures import fixture, prepare
 from history import History, revision
 from presets import SYSTEM
-from .simulator import initialize, stand
 from transport import Moon
+
+from .fixtures import fixture, prepare
+from .simulator import initialize, stand
 
 F, M, P, D = "filament/OV ABS", "machine/OV Machine", "process/OV Child", "process/OV Parent"
 ALL = [F, M, P]
@@ -120,7 +121,7 @@ class Acceptance(Stand):
         self.sync(a, reason="timer")
         self.assertEqual(len(a.pending), 3)
         a = self.restart(a)
-        for k in ALL + [D]:
+        for k in [*ALL, D]:
             self.assertEqual(scan(a.root)[0][k]["payload"], scan(b.root)[0][k]["payload"])
         self.assertEqual(len(self.server.posts), 7)
         self.assertEqual(len(a.links), 4)
@@ -183,7 +184,7 @@ class Acceptance(Stand):
         b = self.restart(self.b)
         self.assertEqual(b.by_key()["process/OV Base"], pid)
         row = next(r for r in view(b, 1)["rows"] if r["key"] == P)
-        self.assertEqual(row["status"], "Совпадают")
+        self.assertEqual(row["state"], "same")
         self.assertEqual(row["remote"]["inherits"], "OV Base")
 
     def test_T03_offline_detach_keeps_edits_local(self):
@@ -204,6 +205,65 @@ class Acceptance(Stand):
         self.a.enroll([F])
         self.a.offer("new", "OV ABS")
         self.assertFalse(self.client("A").s["offers"])
+
+    def test_concurrent_detach_and_save_allow_either_choice(self):
+        self.seed([F, M])
+        a, b = self.a, self.b
+        filament, machine = a.by_key()[F], a.by_key()[M]
+        a.decide_remove([filament, machine], "detach", True)
+        edit(b, F, nozzle_temperature=["252"])
+        edit(b, M, printable_height="260")
+        self.sync(b)
+        self.sync(a)
+        self.sync(b)
+        for pid, choice in [(filament, "save"), (machine, "detach")]:
+            self.assertIn(pid, b.links)
+            refs = b.conflicts[pid]["refs"]
+            side = "left" if b.h.rows[refs[0]]["event"] == choice else "right"
+            b.resolve(pid, refs, {"*": side})
+        self.sync(b)
+        self.sync(a)
+        for client in (a, b):
+            self.assertIn(filament, client.links)
+            self.assertNotIn(machine, client.links)
+            self.assertIn(M, loaded(client.root))
+            self.assertEqual(client.h.latest(filament)["payload"]["nozzle_temperature"], ["252"])
+
+    def test_restore_does_not_resubscribe_an_offline_client(self):
+        self.seed([F])
+        a, b = self.a, self.b
+        pid = a.by_key()[F]
+        original = a.h.latest(pid)
+        edit(b, F, nozzle_temperature=["252"])
+        b.capture()
+        a.decide_remove([pid], "detach", True)
+        self.sync(a)
+        a.restore(pid, original["op"], a.h.latest(pid)["op"], True)
+        self.sync(a)
+        b = self.restart(b)
+        self.assertNotIn(pid, b.links)
+        self.assertFalse(b.queue)
+        self.assertEqual(read(profile_path(b.root, F, False))["nozzle_temperature"], ["252"])
+        self.assertEqual(len(b.h.versions(pid)), 3)
+        b.enroll([F], {F: "local"})
+        self.sync(b)
+        self.assertIn(pid, b.links)
+        self.assertEqual(b.h.latest(pid)["payload"]["nozzle_temperature"], ["252"])
+
+    def test_rename_lost_reply_and_new_edit(self):
+        self.seed([F])
+        a = self.a
+        pid = a.by_key()[F]
+        a.rename(pid, "Renamed", a.h.latest(pid)["op"], True)
+        op = a.queue[0]["row"]["op"]
+        self.server.lose_reply = True
+        self.assertFalse(a.cycle())
+        edit(a, F, nozzle_temperature=["259"])
+        a = self.restart(a)
+        self.assertFalse(a.queue)
+        self.assertEqual(self.server.posts.count(op), 1)
+        self.assertEqual(a.h.latest(pid)["payload"]["nozzle_temperature"], ["259"])
+        self.assertEqual(a.h.latest(pid)["name"], "Renamed")
 
     def test_T05_offline_restart_lost_response(self):
         self.seed([F])
@@ -531,6 +591,28 @@ class Acceptance(Stand):
         self.assertTrue(profile_path(b.root, M, False).exists())
         self.assertEqual(read(dest)["print_host"], "other.invalid")
         self.assertIn(M, b.errors)
+
+    def test_interrupted_rename_then_new_revision(self):
+        self.seed([F])
+        a, b = self.a, self.b
+        pid = a.by_key()[F]
+        a.rename(pid, "Renamed", a.h.latest(pid)["op"], True)
+        a = self.restart(a)
+
+        def stop(step):
+            if step == "written_commit":
+                raise RuntimeError("interruption")
+
+        b.hit = stop
+        with self.assertRaises(RuntimeError):
+            b.cycle(closed=True)
+        dest = "filament/Renamed"
+        edit(a, dest, nozzle_temperature=["261"])
+        self.sync(a)
+        b = self.restart(self.restart(b))
+        self.assertNotIn(F, loaded(b.root))
+        self.assertEqual(read(profile_path(b.root, dest, False))["nozzle_temperature"], ["261"])
+        self.assertFalse(b.pending or b.errors)
 
 
 class Routing(Stand):

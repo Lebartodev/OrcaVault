@@ -1,11 +1,13 @@
 """Синтетические данные для витрины. Вызывать только в новом пустом стенде."""
 
 import time
+
 from client import Client
-from files import read, write, profile_path, scan
-from .fixtures import fixture
+from files import profile_path, read, write
 from presets import SYSTEM, require
 from scheduler import Scheduler
+
+from .fixtures import fixture
 
 
 def seed(work, moon):

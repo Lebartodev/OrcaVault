@@ -7,12 +7,13 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from client import Client
-from .fixtures import prepare
-from files import read, write, profile_path
+from files import profile_path, read, write
 from history import History
 from presets import SYSTEM
-from .simulator import initialize, stand
 from transport import MissingItem, Offline, RemoteMoon
+
+from .fixtures import prepare
+from .simulator import initialize, stand
 
 
 class Remote(TestCase):
@@ -122,6 +123,27 @@ class Remote(TestCase):
             RemoteMoon("http://server.invalid", auth="api-key", secret="synthetic")
         self.assertTrue(RemoteMoon("https://server.invalid", auth="jwt", secret="synthetic").secure)
 
+    def test_full_vault_remains_readable_and_preserves_outbox(self):
+        root = self.home / "A"
+        prepare(root, self.vault, self.server.server_port)
+        client = Client(root, RemoteMoon(self.address, self.vault, writable=True))
+        client.host(SYSTEM)
+        key = "process/OV Spare"
+        client.enroll([key])
+        self.assertTrue(client.cycle())
+        path = profile_path(root, key, False)
+        write(path, dict(read(path), notes="x" * 2048))
+        before = list(self.server.posts)
+        with patch("transport.MAX_INVENTORY_WRITE", 2048):
+            self.assertTrue(client.cycle())
+            self.assertEqual(self.server.posts, before)
+            self.assertIn(key, client.errors)
+            self.assertEqual(len(client.queue), 1)
+            other = RemoteMoon(self.address, self.vault)
+            self.assertEqual(len(History(other.inventory(), self.vault).rows), 1)
+        self.assertTrue(client.cycle())
+        self.assertFalse(client.queue)
+
     def test_authorization_and_rejections(self):
         for mode, header, prefix in [("api-key", "X-Api-Key", ""), ("jwt", "Authorization", "Bearer ")]:
             secret = uuid4().hex
@@ -169,7 +191,7 @@ class Remote(TestCase):
             self.assertTrue(c.cycle(), c.errors)
             clients.append(c)
         self.server.offline = True
-        for c, value in zip(clients, ["0.041", "0.047"]):
+        for c, value in zip(clients, ["0.041", "0.047"], strict=True):
             path = profile_path(c.root, selected, False)
             write(path, dict(read(path), pressure_advance=[value]))
             self.assertFalse(c.cycle())

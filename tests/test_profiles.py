@@ -2,9 +2,11 @@
 
 import json
 from unittest import TestCase
+
 from files import profile_path, read, scan, write
-from .fixtures import fixture
 from presets import SYSTEM, key, public, validate
+
+from .fixtures import fixture
 from .test_engine import Stand, loaded
 
 M = "machine/Ворон 2.4 (0.4) @ Workshop"
@@ -78,13 +80,19 @@ class Formats(TestCase):
 
 class Extended(Stand):
     def test_retained_child_preserves_entire_parent_chain_on_drop(self):
+        self.check_retained_child()
+
+    def test_unshareable_child_preserves_entire_parent_chain(self):
+        self.check_retained_child(notes="https://example.invalid")
+
+    def check_retained_child(self, **fields):
         names = ["process/Top", "process/Middle", P]
         make(self.a, names[0], True)
         make(self.a, names[1], True, inherits="Top")
         make(self.a, P, inherits="Middle")
         self.seed([P])
         a, b = self.a, self.b
-        make(b, "process/Other", inherits="Middle")
+        make(b, "process/Other", inherits="Middle", **fields)
         for i, k in enumerate(names):
             profile_path(a.root, k, i < 2).unlink()
         self.sync(a)
@@ -96,9 +104,8 @@ class Extended(Stand):
         self.assertNotIn(P, loaded(b.root))
 
     def test_credentials_never_enter_queue_or_remote_history(self):
-        private = {
-            field: "test-only-credential"
-            for field in (
+        private = dict.fromkeys(
+            (
                 "accessToken",
                 "refreshToken",
                 "jwt",
@@ -106,8 +113,13 @@ class Extended(Stand):
                 "ssh_key",
                 "clientSecret",
                 "PASSWORD",
-            )
-        }
+                "ACCESSCODE",
+                "accesscode",
+                "accessCode",
+                "access_code",
+            ),
+            "test-only-credential",
+        )
         make(self.a, M, **private)
         self.a.enroll([M])
         self.a.capture()

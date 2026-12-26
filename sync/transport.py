@@ -3,18 +3,20 @@
 import json
 import re
 import sqlite3
-from contextlib import contextmanager, closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from files import unique_fields
-from rules import same
-
 from presets import require, uid
+from rules import same
 
 NS = "orcavault_stage_b"
 PATH = "/server/database/item"
+MAX_RESPONSE = 16 * 1024 * 1024
+# Оставляем запас на метаданные устройств и различия в сериализации ответа.
+MAX_INVENTORY_WRITE = MAX_RESPONSE - 512 * 1024
 
 
 class Offline(Exception):
@@ -30,6 +32,7 @@ class Moon:
     secure = False
     host = "127.0.0.1"
     auth = None
+    inventory_bytes = 0
 
     def __init__(self, directory, vault, port):
         self.vault = uid(vault)
@@ -48,6 +51,26 @@ class Moon:
 
     def request(self, method, key=None, value=None):
         return self._exchange(method, key, value)
+
+    def _missing(self, error, key):
+        """Отличить отсутствующий ключ или namespace от общего отказа HTTP 404."""
+        if not isinstance(error, dict) or error.get("code") != 404:
+            return False
+        message = error.get("message")
+        if not isinstance(message, str):
+            return False
+        if key is None:
+            # Для создания БД принимается только явное отсутствие всего namespace.
+            ns = rf"""['"]?{self.namespace}['"]?"""
+            pattern = rf"(?:namespace {ns} (?:not found|does not exist|not registered)|unknown namespace:? {ns})[.]?"
+            return bool(re.fullmatch(pattern, message.strip(), re.I))
+        return bool(
+            re.search(rf"\b{self.namespace}\b", message)
+            and re.search(rf"\b{key}\b", message)
+            and re.search(
+                "not found|not exist|not registered|unknown namespace|not in database", message, re.I
+            )
+        )
 
     def _exchange(self, method, key=None, value=None):
         require(method in ("GET", "POST", "DELETE") and (method == "GET" or key), "Неизвестная команда")
@@ -70,43 +93,15 @@ class Moon:
             if res.status in (408, 429) or res.status >= 500:
                 raise Offline()
             require(res.status in (200, 404), f"Доступ к БД · HTTP {res.status}")
-            data = res.read(16_777_217)
-            require(len(data) <= 16_777_216, "Превышен размер ответа")
+            data = res.read(MAX_RESPONSE + 1)
+            require(len(data) <= MAX_RESPONSE, "Превышен размер ответа")
             try:
                 reply = json.loads(data, object_pairs_hook=unique_fields)
             except (ValueError, RecursionError):
                 raise ValueError("Неверный ответ БД") from None
             require(isinstance(reply, dict), "Неверный ответ БД")
             if res.status == 404:
-                error = reply.get("error")
-                msg = error.get("message") if isinstance(error, dict) else None
-                # Для создания БД принимается только явное отсутствие всего namespace.
-                ns = rf"""['"]?{self.namespace}['"]?"""
-                if (
-                    method == "GET"
-                    and isinstance(msg, str)
-                    and error.get("code") == 404
-                    and (
-                        (
-                            key is None
-                            and re.fullmatch(
-                                rf"(?:namespace {ns} (?:not found|does not exist|not registered)|unknown namespace:? {ns})[.]?",
-                                msg.strip(),
-                                re.I,
-                            )
-                        )
-                        or (
-                            key
-                            and re.search(r"\b" + self.namespace + r"\b", msg)
-                            and re.search(r"\b" + key + r"\b", msg)
-                            and re.search(
-                                "not found|not exist|not registered|unknown namespace|not in database",
-                                msg,
-                                re.I,
-                            )
-                        )
-                    )
-                ):
+                if method == "GET" and self._missing(reply.get("error"), key):
                     raise MissingItem("Не найдено хранилище или ключ")
                 raise ValueError("Доступ к БД · HTTP 404")
             result = reply.get("result")
@@ -118,6 +113,8 @@ class Moon:
                 and "value" in result,
                 "Чужой ответ",
             )
+            if method == "GET" and key is None:
+                self.inventory_bytes = len(data)
             return result["value"]
         except (OSError, HTTPException) as exc:
             raise Offline() from exc
@@ -131,6 +128,9 @@ class Moon:
             "Схема или UUID хранилища изменились",
         )
         return db
+
+    def reserve_revision(self, row):
+        return True
 
     def put(self, key, value):
         self.request("POST", key, value)
@@ -188,6 +188,14 @@ class RemoteMoon(Moon):
     def guard(self):
         # Неизменяемые ревизии допускают независимые публикации. Очистка выключена.
         return nullcontext()
+
+    def reserve_revision(self, row):
+        """Оценка по последнему GET всего хранилища и ещё не перечитанным записям."""
+        size = len(json.dumps({row["op"]: row}, ensure_ascii=True))
+        if self.inventory_bytes + size > MAX_INVENTORY_WRITE:
+            return False
+        self.inventory_bytes += size
+        return True
 
     def identify(self):
         meta = self._exchange("GET", "meta")

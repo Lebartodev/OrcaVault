@@ -1,4 +1,4 @@
-"""Проверка содержимого 0.5.1 и автономной установки на чистом стенде, без запуска Orca."""
+"""Проверка содержимого и автономной установки на чистом стенде, без запуска Orca."""
 
 import hashlib
 import subprocess
@@ -8,7 +8,6 @@ from pathlib import Path
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-ARCHIVE = ROOT / "dist/OrcaVault-0.5.1.zip"
 
 
 def check(ok, message):
@@ -21,7 +20,7 @@ def smoke(home):
     from unittest.mock import patch
 
     sys.path[:0] = [str(home / "ui"), str(home / "sync")]
-    from assets import render_plugin
+    from assets import VERSION, render_plugin
 
     data = home / "Orca"
     profiles = data / "user/default"
@@ -31,6 +30,7 @@ def smoke(home):
     root = data / ".orcavault"
     code = render_plugin(root, profiles, installed=True)
     compile(code, "orcavault.py", "exec")
+    check(f'version = "{VERSION}"' in code and "__VERSION__" not in code, "Версия адаптера")
     check(profiles.as_posix() in code, "Путь к профилям")
     for tag in ("/*messages*/", "/*style*/", "/*script*/", "__PROFILES__", "__INSTALLED__", "__PAGE__"):
         check(tag not in code, tag)
@@ -47,7 +47,11 @@ def smoke(home):
 
 
 def main():
-    with tempfile.TemporaryDirectory() as tmp, ZipFile(ARCHIVE) as archive:
+    sys.path[:0] = [str(ROOT / "ui"), str(ROOT / "sync")]
+    from assets import VERSION
+
+    package = ROOT / f"dist/OrcaVault-{VERSION}.zip"
+    with tempfile.TemporaryDirectory() as tmp, ZipFile(package) as archive:
         target = Path(tmp).resolve()
         names = archive.namelist()
         check(not archive.testzip() and len(names) == len(set(names)) == 19, "Состав ZIP")
@@ -72,7 +76,7 @@ def main():
                 timeout=30,
             )
         print(
-            ARCHIVE.name, hashlib.sha256(ARCHIVE.read_bytes()).hexdigest().upper(), len(names), "files OK"
+            package.name, hashlib.sha256(package.read_bytes()).hexdigest().upper(), len(names), "files OK"
         )
 
 

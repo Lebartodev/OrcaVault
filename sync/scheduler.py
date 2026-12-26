@@ -1,6 +1,7 @@
 """Поколение подключения, события Host и таймер. Только выбранное хранилище."""
 
 import time
+
 from client import Client
 from files import read, write
 from presets import key, require
@@ -12,33 +13,36 @@ class Scheduler:
         self.changed = changed
         self.generation, self.active = 0, None
         self.printer, self.slot, self.known = None, None, {}
+        self.manual = set()
         self.path = root / "route.json"
         if self.path.is_file():
             last = read(self.path)
             self.known = last.get("known", {})
+            self.manual = set(last.get("manual", []))
             self.select(last["slot"], last["printer"])
 
-    def select(self, slot, printer):
+    def select(self, slot, printer, *, mode=None):
         if printer is not None:
             key("machine", printer)
         self.generation += 1
         self.active = None
         self.printer, self.slot = printer, slot
-        if slot is None:
-            write(self.path, dict(slot=None, printer=printer, known=self.known))
-            return
-        require(slot in self.moons, "Нет подтверждённого адреса")
-        generation = self.generation
-        client = Client(
-            self.root,
-            self.moons[slot],
-            self.clock,
-            current=lambda: self.generation == generation and not self.changed(),
-        )
-        self.active = client
-        if printer and printer != "(system)":
-            self.known[printer] = slot
-        write(self.path, dict(slot=slot, printer=printer, known=self.known))
+        if slot is not None:
+            require(slot in self.moons, "Нет подтверждённого адреса")
+            generation = self.generation
+            self.active = Client(
+                self.root,
+                self.moons[slot],
+                self.clock,
+                current=lambda: self.generation == generation and not self.changed(),
+            )
+            if printer and printer != "(system)":
+                self.known[printer] = slot
+            if mode == "manual":
+                self.manual.add(printer)
+            elif mode is not None:
+                self.manual.discard(printer)
+        write(self.path, dict(slot=slot, printer=printer, known=self.known, manual=sorted(self.manual)))
 
     def event(self, event_id, event, name, mode):
         if event == "PresetSelected" and mode in ("printer", "machine") and name != self.printer:

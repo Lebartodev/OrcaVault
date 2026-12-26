@@ -3,8 +3,9 @@
 import json
 import sqlite3
 from contextlib import closing
+
 from files import checked
-from presets import uid, require
+from presets import require, uid
 
 
 class Store:

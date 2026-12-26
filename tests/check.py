@@ -1,8 +1,8 @@
 """Переносимые проверки из корня проекта. Большие нагрузки и графический интерфейс запускаются отдельно."""
 
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 

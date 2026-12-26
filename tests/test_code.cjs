@@ -69,3 +69,17 @@ dialog.close();
 refresh();
 assert.equal(sent.pop()?.action,"status","Checkbox focus must not suppress the next Host snapshot");
 console.log("Host refresh after checkbox cancel OK");
+
+// Пока запрошенный status выполнялся, пользователь открыл подтверждение.
+ctx.clearTimeout=ctx.clearInterval=()=>{};
+popup.replaceChildren=()=>{};
+vm.runInContext(`
+ appearance=render=()=>{};
+ model={bound:true,active:"A",vault:"one",generation:1,stamp:"old"};
+ info={active:"A"};
+ ask("Confirm", "old", ()=>approve("enable",{keys:["process/Old"]}));
+ receive({...model,stamp:"new"});
+`,ctx);
+assert.equal(dialog.open,false,"A new snapshot must invalidate an old confirmation");
+assert.equal(sent.length,0);
+console.log("Late status invalidates stale dialog OK");

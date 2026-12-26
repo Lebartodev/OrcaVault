@@ -1,8 +1,9 @@
 """Синтетические каталоги данных двух клиентов OrcaSlicer."""
 
 from uuid import uuid4
+
 from files import checked, profile_path, write
-from presets import SYSTEM, IDS, require
+from presets import IDS, SYSTEM, require
 
 VERSION = "2.5.4.0"
 CLIENTS = ("A", "B")

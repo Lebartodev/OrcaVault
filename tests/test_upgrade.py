@@ -1,9 +1,9 @@
 """Совместимость с сохранёнными форматами без распаковки старых сборок."""
 
-from hashlib import sha256
-from pathlib import Path
 import tempfile
 import unittest
+from hashlib import sha256
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -12,6 +12,7 @@ from files import read, write
 from presenter import execute
 from scheduler import Scheduler
 from store import Store
+
 from .fixtures import prepare
 from .sample import seed
 from .simulator import initialize

@@ -6,14 +6,31 @@ from uuid import uuid4
 
 from files import checked, profile_path, read, scan, write
 from history import DELETED, LIMITS, History, check, cleanup, revision
-from presets import IDS, SYSTEM, commands, digest, key, private_field, public, require, system_parent
+from presets import (
+    IDS,
+    SYSTEM,
+    commands,
+    digest,
+    key,
+    private_field,
+    public,
+    require,
+    system_parent,
+)
 from rules import order, same
 from store import Store
 from transport import Offline
 
+RESELECT = "Файл изменился. Выберите копию заново"
+
 
 def label(row):
     return key(row["kind"], row["name"])
+
+
+def protected_parent(job, protected):
+    name = job["src"]
+    return name.casefold() in protected or (job["folder"] and name.split("/")[0] in protected)
 
 
 def dependencies(entries, systems):
@@ -34,20 +51,30 @@ class Client:
     def __init__(self, root, moon, clock=time.time, hit=lambda _: None, current=lambda: True):
         self.root, self.moon = root, moon
         self.vault, self.clock, self.hit, self.current = moon.vault, clock, hit, current
-        self.device = read(root / ("installation.json" if root.name == ".orcavault" else ".ov-stage-b"))[
-            "device"
-        ]
+        marker = "installation.json" if root.name == ".orcavault" else ".ov-stage-b"
+        self.device = read(root / marker)["device"]
         self.store = Store(root, self.vault)
         self.s = self.store.data
         self.links, self.queue, self.pending = self.s["links"], self.s["queue"], self.s["pending"]
+        self._upgrade_downloads()
         self.h = None
         self.errors, self.conflicts, self.missing = {}, {}, {}
         self.reviews = {}
+        self.protected = set()
         self.approved = self.s.setdefault("approved_code", {})
         self.drop_checks = self.s.setdefault("drop_checks", {})
         self.dirty = False
         self.loaded = None
         self.online = False
+
+    def _upgrade_downloads(self):
+        """В 0.5.1 локальная копия до принудительной замены хранилась как общая база."""
+        for pid, job in self.pending.items():
+            link = self.links[pid]
+            if job["phase"] != "staged" or not job["data"] or not job["before"] or "replace" in link:
+                continue
+            if same(link["base"], job["row"]) and not same(link["content"], job["data"]):
+                link["replace"] = job["before"]
 
     def host(self, systems, dirty=False, loaded=None):
         self.s["systems"] = list(systems)
@@ -98,6 +125,42 @@ class Client:
         self.queue.append(dict(row=row, saved=saved, attempts=0, status="waiting"))
         self.log("В очереди · " + row["event"], label(row))
 
+    @staticmethod
+    def _entries(h, local, choices):
+        """Подставить выбранные серверные копии до расчёта зависимостей."""
+        entries = local.copy()
+        for pid in h.tips:
+            row = h.latest(pid)
+            if not row or not row["payload"]:
+                continue
+            name = label(row)
+            if name in local and choices.get(name) != "remote":
+                continue
+            try:
+                entries[name] = dict(payload=h.effective(row), base_dir=row["folder"])
+            except ValueError:
+                continue
+        return entries
+
+    def _new_link(self, h, k, disk, choice, parents):
+        pid = h.names.get(k.casefold()) or uuid4().hex
+        require(pid not in self.links and pid not in h.errors, "Конфликт имён или UUID")
+        row = h.latest(pid)
+        if pid in h.tips:
+            require(row and label(row) == k, "Сначала разрешите неоднозначность на другом клиенте")
+        if row and not disk:
+            require(not row["dep"] or parents, "Нужен проверенный родитель")
+        effective = h.effective(row) if row else None
+        if row and disk and not same(disk["payload"], effective):
+            require(choice in ("local", "remote"), "Выберите копию на ПК или сервере")
+        if row and disk:
+            require(row["folder"] == disk["base_dir"], "Различаются каталоги профилей")
+        folder = disk["base_dir"] if disk else row["folder"]
+        link = dict(key=k, base=row, content=effective, folder=folder, fresh=not disk)
+        if row and disk and choice == "remote":
+            link["replace"] = disk["original"]
+        return pid, link
+
     def enroll(self, keys, choices=None, *, verify=None):
         """Явное первичное включение. Сначала валидируем весь выбранный набор."""
         h = self.inventory()
@@ -105,16 +168,7 @@ class Client:
         if verify:
             verify(h, local, bad)
         choices = choices or {}
-        entries = dict(local)
-        for pid in h.tips:
-            row = h.latest(pid)
-            if row and row["payload"]:
-                try:
-                    payload = h.effective(row)
-                except ValueError:
-                    continue
-                if label(row) not in local or choices.get(label(row)) == "remote":
-                    entries[label(row)] = dict(payload=payload, base_dir=row["folder"])
+        entries = self._entries(h, local, choices)
         graph = dependencies(entries, self.s["systems"])
         seq, errors = order(graph, keys)
         require(not errors and seq, "Проверьте родителей и системные базы")
@@ -129,29 +183,11 @@ class Client:
                 )
             if k in ids:
                 continue
-            pid = h.names.get(k.casefold()) or uuid4().hex
-            require(pid not in self.links and pid not in h.errors, "Конфликт имён или UUID")
-            row, disk = h.latest(pid), local.get(k)
-            if pid in h.tips:
-                require(row and label(row) == k, "Сначала разрешите неоднозначность на другом клиенте")
             if graph[k]:
                 require(entries[graph[k][0]]["base_dir"], "Проверьте родителя и папку base")
-            elif row and not disk:
-                require(not row["dep"], "Нужен проверенный родитель")
-            effective = h.effective(row) if row else None
-            if row and disk and not same(disk["payload"], effective):
-                require(choices.get(k) in ("local", "remote"), "Выберите копию на ПК или сервере")
-            if row and disk:
-                require(row["folder"] == disk["base_dir"], "Различаются каталоги профилей")
-            ids[k] = pid
-            # При выборе сервера текущий файл служит только защитой от подмены до установки.
-            planned[pid] = dict(
-                key=k,
-                base=row,
-                content=disk["payload"] if disk and choices.get(k) == "remote" else effective,
-                folder=entries[k]["base_dir"],
-                fresh=not disk,
-            )
+            pid, link = self._new_link(h, k, local.get(k), choices.get(k), graph[k])
+            require(pid not in planned, "Конфликт имён или UUID")
+            planned[pid] = link
         for pid, link in planned.items():
             self.links[pid] = link
             if pid in self.s["hidden"]:
@@ -162,11 +198,48 @@ class Client:
             self.log("Включён обмен", link["key"])
         self.commit()
 
+    def _capture_one(self, k, parent, local, ids, latest):
+        pid = ids[k]
+        link = self.links[pid]
+        disk = local[k]
+        if link["fresh"]:
+            if pid not in self.pending:
+                self.issue(k, "Локальная копия появилась до установки")
+            return
+        # Явное скачивание не превращает отвергнутую копию в новую общую базу.
+        if "replace" in link:
+            return
+        before = latest["saved"] if latest and latest["saved"] else link["content"]
+        if same(before, disk["payload"]):
+            return
+        if parent and (parent not in ids or parent in self.errors or not local[parent]["base_dir"]):
+            self.issue(k, "Нужен проверенный родитель")
+            return
+        if latest and not latest["saved"]:
+            self.issue(k, "Изменение во время подтверждения")
+            return
+        self.pending.pop(pid, None)
+        old = latest["row"] if latest else link["base"]
+        dep = ids[parent] if parent else None
+        row = revision(
+            self.vault,
+            pid,
+            self.device,
+            self.clock(),
+            "save",
+            k.split("/")[0],
+            disk["payload"],
+            [old] if old else [],
+            dep,
+            disk["base_dir"],
+        )
+        self.queue_row(row, disk["payload"])
+
     def capture(self):
         """Сначала записываем снимок и предка локально. Здесь нет сети."""
-        local, errors = scan(
-            self.root, self.s.get("last_loaded", {}) if self.root.name == ".orcavault" else None
-        )
+        loaded = self.s.get("last_loaded", {}) if self.root.name == ".orcavault" else None
+        self.protected.clear()
+        local, errors = scan(self.root, loaded, protected=self.protected)
         for k, message in errors.items():
             self.issue(k, message)
         ids = {
@@ -189,107 +262,93 @@ class Client:
             if k not in ids or k in self.errors:
                 continue
             pid = ids[k]
-            link = self.links[pid]
-            disk = local[k]
-            if link["fresh"]:
-                if pid not in self.pending:
-                    self.issue(k, "Локальная копия появилась до установки")
-                continue
-            latest = last.get(pid)
-            before = latest["saved"] if latest and latest["saved"] else link["content"]
-            if same(before, disk["payload"]):
-                continue
-            if graph[k] and (
-                graph[k][0] not in ids or graph[k][0] in self.errors or not local[graph[k][0]]["base_dir"]
-            ):
-                self.issue(k, "Нужен проверенный родитель")
-                continue
-            if latest and not latest["saved"]:
-                self.issue(k, "Изменение во время подтверждения")
-                continue
-            self.pending.pop(pid, None)
-            old = latest["row"] if latest else link["base"]
-            dep = ids[graph[k][0]] if graph[k] else None
-            row = revision(
-                self.vault,
-                pid,
-                self.device,
-                self.clock(),
-                "save",
-                k.split("/")[0],
-                disk["payload"],
-                [old] if old else [],
-                dep,
-                disk["base_dir"],
-            )
-            self.queue_row(row, disk["payload"])
+            parent = graph[k][0] if graph[k] else None
+            self._capture_one(k, parent, local, ids, last.get(pid))
         self.commit("outbox_commit" if self.queue else None)
         return local
+
+    def _post(self, job):
+        """Зафиксировать попытку до POST и проверить ответ до снятия с очереди."""
+        row = job["row"]
+        op = row["op"]
+        job["attempts"] += 1
+        job["status"] = "sending"
+        self.commit("before_post")
+        require(self.current(), "Подключение сменилось")
+        self.moon.request("POST", op, row)
+        self.hit("post_returned")
+        require(self.current(), "Подключение сменилось")
+        require(same(self.moon.request("GET", op), row), "Не совпала ревизия")
+        self.hit("read_back")
+
+    def _validate_post(self, row, history):
+        pid = row["pid"]
+        require(all(p in history.graph.get(pid, {}) for p in row["parents"]), "Отсутствует предок")
+        if row["dep"]:
+            parent = history.latest(row["dep"])
+            require(parent and parent["payload"], "Родитель пока недоступен")
+        require(history.names.get(label(row).casefold(), pid) == pid, "Совпадение имени без общей базы")
+        if row["event"] in DELETED:
+            require(not self.dependents(pid, history), "Родитель ещё используется")
+        require(self.moon.reserve_revision(row), "Не хватает места для новой версии")
+
+    def _publish_one(self, job, db):
+        row = job["row"]
+        pid, op = row["pid"], row["op"]
+        history = self.history(db)
+        if pid in history.errors:
+            self.issue(label(row), history.errors[pid])
+            return
+        try:
+            check(row, self.vault, op)
+        except (ValueError, KeyError, TypeError):
+            self.issue(label(row), "Проверьте сохранённую операцию")
+            return
+
+        link = self.links.get(pid)
+        detached = link and history.detached_since(pid, link["base"])
+        if pid in history.gone or (detached and row["event"] != "restore"):
+            self.issue(label(row), "Обмен прекращён. Изменения остались на ПК")
+            self.unlink(pid)
+            self.commit()
+            return
+        if op in db:
+            # Ответ мог потеряться. Новые локальные ошибки не отменяют уже принятый POST.
+            require(same(db[op], row), "Содержимое операции изменилось")
+        elif op in history.cut:
+            self.issue(label(row), "Операция уже вышла за лимит истории")
+            self.queue.remove(job)
+            self.commit()
+            return
+        else:
+            if link and link["key"] in self.errors and pid not in self.missing:
+                return
+            try:
+                self._validate_post(row, history)
+            except ValueError as exc:
+                self.issue(label(row), str(exc))
+                return
+            self._post(job)
+            db[op] = row
+
+        self.queue.remove(job)
+        if job["saved"] and link:
+            link.update(base=row, content=job["saved"])
+        self.log("Записано · " + row["event"], label(row))
+        self.commit("ack_commit")
 
     def publish(self):
         if not self.queue:
             return
         with self.moon.guard():
             db = self.moon.inventory()
-            for job in list(self.queue):
+            for job in self.queue.copy():
                 require(self.current(), "Подключение сменилось")
-                row = job["row"]
-                pid, op = row["pid"], row["op"]
-                h = self.history(db)
-                if pid in h.errors:
-                    self.issue(label(row), h.errors[pid])
-                    continue
-                try:
-                    check(row, self.vault, op)
-                except (ValueError, KeyError, TypeError):
-                    self.issue(label(row), "Проверьте сохранённую операцию")
-                    continue
-                detached = (h.latest(pid) or {}).get("event") == "detach"
-                if pid in h.gone or (detached and row["event"] != "restore" and op not in db):
-                    self.issue(label(row), "Обмен прекращён. Изменения остались на ПК")
-                    self.queue.remove(job)
-                    self.unlink(pid)
-                    self.commit()
-                    continue
-                if pid in self.links and self.links[pid]["key"] in self.errors and pid not in self.missing:
-                    continue
-                if op in db:
-                    require(same(db[op], row), "Содержимое операции изменилось")
-                elif op in h.cut:
-                    self.issue(label(row), "Операция уже вышла за лимит истории")
-                    self.queue.remove(job)
-                    self.commit()
-                    continue
-                else:
-                    if any(p not in h.graph.get(pid, {}) for p in row["parents"]):
-                        self.issue(label(row), "Отсутствует предок")
-                        continue
-                    if row["dep"] and not (h.latest(row["dep"]) or {}).get("payload"):
-                        self.issue(label(row), "Родитель пока недоступен")
-                        continue
-                    if h.names.get(label(row).casefold(), pid) != pid:
-                        self.issue(label(row), "Совпадение имени без общей базы")
-                        continue
-                    if row["event"] in DELETED and self.dependents(pid, h):
-                        self.issue(label(row), "Родитель ещё используется")
-                        continue
-                    job["attempts"] += 1
-                    job["status"] = "sending"
-                    self.commit("before_post")
-                    require(self.current(), "Подключение сменилось")
-                    self.moon.request("POST", op, row)
-                    self.hit("post_returned")
-                    require(self.current(), "Подключение сменилось")
-                    require(same(self.moon.request("GET", op), row), "Не совпала ревизия")
-                    self.hit("read_back")
-                    db[op] = row
-                self.queue.remove(job)
-                if job["saved"] and pid in self.links:
-                    self.links[pid].update(base=row, content=job["saved"])
-                self.log("Записано · " + row["event"], label(row))
-                self.commit("ack_commit")
+                if job in self.queue:
+                    self._publish_one(job, db)
 
     def unlink(self, pid):
+        self.queue[:] = [job for job in self.queue if job["row"]["pid"] != pid]
         self.drop_checks.pop(pid, None)
         self.approved.pop(pid, None)
         self.reviews.pop(pid, None)
@@ -531,35 +590,17 @@ class Client:
         self.log("G-code проверен", k)
         self.commit()
 
-    def stage(self, local):
+    def _deletions(self, local, previous):
+        """Отключить обмен или запланировать удаление только неизменённого файла."""
         h = self.h
-        self.reviews.clear()
-        graph = {}
-        for pid in self.links:
-            row = h.latest(pid)
-            if row and row["payload"]:
-                graph[pid] = (
-                    [row["dep"]]
-                    if row["dep"]
-                    else []
-                    if system_parent(row["kind"], row["payload"].get("inherits", ""), self.s["systems"])
-                    else ["system/" + row["kind"]]
-                )
-        seq, blocked = order(graph, list(graph))
-        for pid in blocked:
-            if pid in self.links:
-                self.issue(self.links[pid]["key"], blocked[pid])
-        # Нужен свежий снимок при каждом запуске, включая повтор после отказа.
-        previous = dict(self.pending)
-        for pid in list(self.pending):
-            if self.pending[pid]["phase"] == "staged":
-                del self.pending[pid]
-        deleting = []
+        deleting = set()
         for pid, link in list(self.links.items()):
             if pid in h.errors:
                 continue
             row = h.latest(pid)
             mode = h.gone.get(pid) or (row or {}).get("event")
+            if h.detached_since(pid, link["base"]):
+                mode = "detach"
             if mode not in DELETED:
                 if row:
                     self.drop_checks.pop(pid, None)
@@ -575,59 +616,97 @@ class Client:
                     previous_drop["before"] if previous_drop and not previous_drop["data"] else original
                 )
                 if self.drop_checks.setdefault(pid, expected) == original:
-                    deleting.append(pid)
+                    deleting.add(pid)
                 else:
                     self.issue(k, "Локальные поля изменились после планирования удаления")
             else:
                 self.issue(k, "Есть правки при удалении")
-        for pid in seq + sorted(deleting, key=lambda p: self.links[p]["folder"]):
-            if pid not in self.links or pid in self.pending:
+        return deleting
+
+    def _incoming_order(self):
+        graph = {}
+        for pid in self.links:
+            row = self.h.latest(pid)
+            if not row or not row["payload"]:
                 continue
+            parent = row["payload"].get("inherits", "")
+            if row["dep"]:
+                graph[pid] = [row["dep"]]
+            elif system_parent(row["kind"], parent, self.s["systems"]):
+                graph[pid] = []
+            else:
+                graph[pid] = ["system/" + row["kind"]]
+        ordered, blocked = order(graph, graph)
+        for pid, reason in blocked.items():
+            if pid in self.links:
+                self.issue(self.links[pid]["key"], reason)
+        return ordered
+
+    def _accept(self, row, data):
+        pid = row["pid"]
+        link = self.links[pid]
+        link.update(key=label(row), content=data, base=row, fresh=False)
+        link.pop("replace", None)
+        self.approved.pop(pid, None)
+
+    def _incoming(self, row, local):
+        pid = row["pid"]
+        link = self.links[pid]
+        src, dest = link["key"], label(row)
+        disk = local.get(src)
+        if row["dep"]:
+            parent = self.links[row["dep"]]["key"]
+            require(parent not in self.errors, "Сначала проверьте родителя")
+        data = self.h.effective(row)
+        if disk and same(disk["payload"], data) and dest == src:
+            self._accept(row, data)
+            return None
+        require(dest == src or dest not in local, "Новое имя занято")
+        if "replace" in link:
+            require(disk and disk["original"] == link["replace"], RESELECT)
+        elif disk:
+            require(same(disk["payload"], link["content"]), "Проверьте локальные изменения")
+        else:
+            require(link["fresh"], "Проверьте локальные изменения")
+        review = self.code_review(row, local, self.h)
+        if review and self.approved.get(pid) != review["token"]:
+            self.reviews[pid] = review
+            raise ValueError("Проверьте изменения G-code")
+        return data
+
+    def stage(self, local):
+        """Заново проверить каждый план, кроме уже записанных на диск изменений."""
+        self.reviews.clear()
+        previous = self.pending.copy()
+        for pid, job in previous.items():
+            if job["phase"] == "staged":
+                del self.pending[pid]
+        deleting = self._deletions(local, previous)
+        ordered = self._incoming_order()
+        queued = {job["row"]["pid"] for job in self.queue}
+        for pid in ordered + sorted(deleting, key=lambda p: self.links[p]["folder"]):
             link = self.links[pid]
-            k = link["key"]
-            row = h.latest(pid)
-            disk = local.get(k)
-            if k in self.errors or any(j["row"]["pid"] == pid for j in self.queue):
+            src = link["key"]
+            if pid in self.pending or pid in queued or src in self.errors:
                 continue
+            row = self.h.latest(pid)
+            data, dest = None, src
             try:
-                remove = pid in deleting
-                if remove:
-                    data, dest = None, k
-                else:
-                    if row["dep"]:
-                        parent = self.links[row["dep"]]["key"]
-                        require(parent not in self.errors, "Сначала проверьте родителя")
-                    data, dest = h.effective(row), label(row)
-                    if disk and same(disk["payload"], data) and dest == k:
-                        self.approved.pop(pid, None)
-                        link.update(base=row, content=data, fresh=False)
+                if pid not in deleting:
+                    data = self._incoming(row, local)
+                    if data is None:
                         continue
-                    require(dest == k or dest not in local, "Новое имя занято")
-                    require(
-                        (not disk and link["fresh"]) or (disk and same(disk["payload"], link["content"])),
-                        "Проверьте локальные изменения",
-                    )
-                    review = self.code_review(row, local, h)
-                    if review and self.approved.get(pid) != review["token"]:
-                        self.reviews[pid] = review
-                        self.issue(k, "Проверьте изменения G-code")
-                        continue
-                if self.dirty:
-                    self.issue(k, "Есть правки. Сохраните или отмените их")
-                    continue
-                self.pending[pid] = dict(
-                    phase="staged",
-                    src=k,
-                    dest=dest,
-                    before=(disk or {}).get("original"),
-                    data=data,
-                    row=row,
-                    folder=link["folder"],
-                )
-                if previous.get(pid) != self.pending[pid]:
-                    self.log("Ожидает перезапуска", k, True)
+                    dest = label(row)
+                require(not self.dirty, "Есть правки. Сохраните или отмените их")
             except ValueError as exc:
-                self.issue(k, str(exc))
+                self.issue(src, str(exc))
+                continue
+            before = local.get(src, {}).get("original")
+            self.pending[pid] = dict(
+                phase="staged", src=src, dest=dest, before=before, data=data, row=row, folder=link["folder"]
+            )
+            if previous.get(pid) != self.pending[pid]:
+                self.log("Ожидает перезапуска", src, True)
         self.protect_dependencies(local)
 
     def protect_dependencies(self, local):
@@ -635,11 +714,15 @@ class Client:
         ids = self.by_key()
         graph = dependencies(local, self.s["systems"])
         while True:
-            blocked = {}
             retiring = {
                 job["src"]: pid
                 for pid, job in self.pending.items()
                 if job["phase"] == "staged" and (not job["data"] or job["src"] != job["dest"])
+            }
+            blocked = {
+                pid: "Сначала проверьте локальных потомков"
+                for pid in retiring.values()
+                if protected_parent(self.pending[pid], self.protected)
             }
             for child, parents in graph.items():
                 if not parents or parents[0] not in retiring:
@@ -648,9 +731,9 @@ class Client:
                 if not job or (job["data"] and job["data"].get("inherits") == parents[0].split("/")[1]):
                     blocked[retiring[parents[0]]] = "Сначала проверьте локальных потомков"
             for pid, job in self.pending.items():
-                if job["phase"] == "staged" and job["data"] and job["row"]["dep"]:
-                    if self.links[job["row"]["dep"]]["key"] in self.errors:
-                        blocked[pid] = "Сначала проверьте родителя"
+                dep = job["row"]["dep"] if job["phase"] == "staged" and job["data"] else None
+                if dep and self.links[dep]["key"] in self.errors:
+                    blocked[pid] = "Сначала проверьте родителя"
             if not blocked:
                 return
             for pid, reason in blocked.items():
@@ -710,32 +793,39 @@ class Client:
         if not failed:
             self.finish_written()
 
+    def _rename_ready(self, job, recovering):
+        """Проверить новую копию до удаления старого имени."""
+        dest = profile_path(self.root, job["dest"], job["folder"])
+        if not dest.is_file():
+            job["phase"] = "staged"
+            return False
+        if digest(read(dest)) != job.get("after"):
+            self.issue(job["src"], "Новая копия изменилась. Исходный профиль сохранён")
+            return False
+        if not profile_path(self.root, job["src"], job["folder"]).exists():
+            return True
+        if recovering:
+            return False
+        if not self.h.continues_rename(job["row"]):
+            self.issue(job["src"], "План устарел")
+            return False
+        return True
+
     def finish_written(self, *, recovering=False):
-        jobs = {p: j for p, j in self.pending.items() if j["phase"] == "written"}
+        jobs = [job for job in self.pending.values() if job["phase"] == "written"]
         if not jobs:
             return
-        local = scan(self.root)[0]
+        protected = set()
+        local, _ = scan(self.root, protected=protected)
         graph = dependencies(local, self.s["systems"])
         seq, _ = order(graph, list(graph))
         priority = {k: i for i, k in enumerate(seq)}
-        for pid, job in sorted(jobs.items(), key=lambda item: -priority.get(item[1]["src"], -1)):
-            if job["data"] and job["src"] != job["dest"]:
-                dest = profile_path(self.root, job["dest"], job["folder"])
-                if not dest.is_file():
-                    # После сбоя отсутствует новая копия. Снова проверить обе стороны.
-                    job["phase"] = "staged"
-                    continue
-                if digest(read(dest)) != job.get("after"):
-                    self.issue(job["src"], "Новая копия изменилась. Исходный профиль сохранён")
-                    continue
-                if profile_path(self.root, job["src"], job["folder"]).exists():
-                    if recovering:
-                        continue
-                    if not same(self.h.latest(pid), job["row"]):
-                        self.issue(job["src"], "План устарел")
-                        continue
+        for job in sorted(jobs, key=lambda item: priority.get(item["src"], -1), reverse=True):
+            if job["data"] and job["src"] != job["dest"] and not self._rename_ready(job, recovering):
+                continue
             if not job["data"] or job["src"] != job["dest"]:
-                if any(job["src"] in parents for parents in graph.values()):
+                src = job["src"]
+                if protected_parent(job, protected) or any(src in parents for parents in graph.values()):
                     self.issue(job["src"], "Сначала проверьте локальных потомков")
                     continue
                 try:
@@ -749,7 +839,7 @@ class Client:
 
     def recover(self, closed):
         """Между атомарной заменой файла и фиксацией SQLite мог прерваться процесс."""
-        for pid, job in list(self.pending.items()):
+        for job in self.pending.values():
             path = profile_path(self.root, job["dest"], job["folder"])
             if job["phase"] == "written" and not job["data"] and path.exists():
                 # Файл ещё не удалён. План нужно сверить с сервером и диском заново.
@@ -767,6 +857,9 @@ class Client:
                     pass
         if closed:
             self.finish_written(recovering=True)
+        self._verify_applied(closed)
+
+    def _verify_applied(self, closed):
         for pid, job in list(self.pending.items()):
             if job["phase"] != "verify":
                 continue
@@ -785,8 +878,7 @@ class Client:
                 self.issue(k, "Orca не подтвердила профиль")
                 continue
             # Если сразу после запуска профиль уже сохранён, capture сравнит его с этой базой.
-            self.links[pid].update(key=k, content=data, base=job["row"], fresh=False)
-            self.approved.pop(pid, None)
+            self._accept(job["row"], data)
             del self.pending[pid]
             self.log("Получение подтверждено", k)
             self.commit("loaded_commit")

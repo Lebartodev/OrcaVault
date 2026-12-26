@@ -5,7 +5,7 @@
 # name = "OrcaVault"
 # description = "Profile manager • requires local OrcaVault worker"
 # author = "OrcaVault"
-# version = "0.5.1"
+# version = "__VERSION__"
 # ///
 """Адаптер Pages. Лишь локальный снимок Host и почтовый ящик текущего сеанса."""
 
@@ -44,6 +44,19 @@ def match(address, addresses):
     return result[0] if len(result) == 1 else None
 
 
+def system_values(system, kind):
+    values = {}
+    for field in FIELDS[kind]:
+        try:
+            value = system.config_value(field)
+        except Exception:
+            # Host может не знать отдельный параметр в этой версии профиля.
+            continue
+        if value is not None and value != "":
+            values[field] = str(value)[:256]
+    return values
+
+
 def snapshot(addresses):
     bundle = orca.host.preset_bundle()
     active = bundle.current_printer_preset()
@@ -57,14 +70,7 @@ def snapshot(addresses):
         system = collection.find_preset(SYSTEM[kind])
         if system and system.is_system:
             systems.append(kind)
-            bases[kind] = {}
-            for field in FIELDS[kind]:
-                try:
-                    value = system.config_value(field)
-                    if value is not None and value != "":
-                        bases[kind][field] = str(value)[:256]
-                except Exception:
-                    continue
+            bases[kind] = system_values(system, kind)
         dirty = dirty or collection.edited_preset().is_dirty
         for name in collection.preset_names():
             preset = collection.find_preset(name)
@@ -114,7 +120,7 @@ class Vault(orca.pages.PagesPluginCapabilityBase):
         self.serial = time.time_ns() if INSTALLED else 0
         self.waiting = None
         self.refresh()
-        record("loaded", build="0.5.1")
+        record("loaded", build="__VERSION__")
 
     def refresh(self):
         try:
@@ -154,7 +160,8 @@ class Vault(orca.pages.PagesPluginCapabilityBase):
                 slot = match(address, self.run["addresses"])
                 try:
                     route = read_file(ROOT / "route.json")
-                    changed = current.name != route["printer"] or (address and slot != route["slot"])
+                    manual = not address and current.name in route.get("manual", [])
+                    changed = current.name != route["printer"] or (not manual and slot != route["slot"])
                 except (KeyError, OSError, TypeError, ValueError):
                     changed = True
                 self.send(
@@ -172,6 +179,22 @@ class Vault(orca.pages.PagesPluginCapabilityBase):
             self.send(dict(event=event.name, mode=ctx.msg, name=name), switch)
             record(event.name, name=name, mode=ctx.msg)
 
+    def poll(self):
+        if not self.waiting or not self.waiting.with_suffix(".done").is_file():
+            return
+        path, self.waiting = self.waiting, None
+        result = read_file(path.with_suffix(".out"))
+        current = orca.host.preset_bundle().current_printer_preset()
+        changed = current.name != self.printer
+        if INSTALLED:
+            address = current.config_value("print_host")
+            changed = changed or self.slot != match(address, self.run["addresses"])
+        if changed:
+            result = dict(bound=False, active=current.name, slot=None)
+        else:
+            result.update(active=self.printer, slot=self.slot)
+        self.post_message(result)
+
     def on_message(self, data):
         try:
             action = data["action"]
@@ -179,18 +202,13 @@ class Vault(orca.pages.PagesPluginCapabilityBase):
                 self.post_message(dict(error="Запустите исполнитель OrcaVault и откройте вкладку заново"))
                 return
             if action == "poll":
-                if self.waiting and self.waiting.with_suffix(".done").is_file():
-                    result = read_file(self.waiting.with_suffix(".out"))
-                    self.waiting = None
-                    current = orca.host.preset_bundle().current_printer_preset().name
-                    if self.printer != current:
-                        result = dict(bound=False, active=current, slot=None)
-                    else:
-                        result.update(active=self.printer, slot=self.slot)
-                    self.post_message(result)
+                self.poll()
                 return
             if self.waiting:
-                return
+                # После очистки старого ответа скрытая вкладка может запросить свежий снимок.
+                if action not in ("status", "hello") or self.waiting.with_suffix(".ready").exists():
+                    return
+                self.waiting = None
             addresses = self.run["addresses"]
             host = snapshot(addresses)
             self.printer, self.slot = host["active"], host["slot"]
