@@ -7,7 +7,7 @@ from bridge import view as engine_view
 from client import RESELECT, label
 from files import read, scan, write
 from history import revision
-from presets import FIELDS, SYSTEM, commands, require, uid
+from presets import FIELDS, SYSTEM, commands, require, system_parent, uid
 from rules import same
 from transport import MAX_INVENTORY_WRITE, Offline, RemoteMoon
 
@@ -50,6 +50,30 @@ class ConnectedMoon(Presence, RemoteMoon):
         self.setup(device[:8], lambda: device)
 
 
+def availability(row, host):
+    """Используем решение Orca для загруженной копии в текущем контексте."""
+    loaded = host.get("loaded")
+    k = row["key"]
+    kind, name = k.split("/", 1)
+    if loaded is None:
+        return "unknown"
+    if k not in loaded:
+        if not (row["local"] or row.get("displayName")):
+            return "unknown"
+        parent = row.get("fileParent") or (row["local"] or {}).get("inherits")
+        if (
+            parent
+            and "systems" in host
+            and not system_parent(kind, parent, host["systems"])
+            and kind + "/" + parent not in loaded
+        ):
+            row["missingBase"] = parent
+        return "notLoaded"
+    if kind == "machine":
+        return "activePrinter" if name == host["active"] else "otherPrinter"
+    return {True: "compatible", False: "incompatible"}.get(host.get("compatible", {}).get(k), "unknown")
+
+
 def view(c, generation, host):
     state = engine_view(c, generation)
     by_key = {row["key"]: row for row in state["rows"]}
@@ -57,6 +81,7 @@ def view(c, generation, host):
         kind = k.split("/")[0]
         left, right = row["local"], row["remote"]
         payload = left or right or {}
+        row["availability"] = availability(row, host)
         base, seen = {}, set()
         name = payload.get("inherits")
         while name and name not in seen:
@@ -218,8 +243,9 @@ def apply_request(client, generation, req):
         "Проверьте связь, правки и подтверждение",
     )
     verify = check_plan(client, generation, req["stamp"])
-    if action == "enable":
-        client.enroll(req["keys"], req.get("choices"), verify=verify)
+    if action in ("enable", "selection"):
+        detach = req["detach"] if action == "selection" else None
+        client.enroll(req["keys"], req.get("choices"), verify=verify, detach=detach)
     else:
         history = client.inventory()
         local, issues = scan(client.root)

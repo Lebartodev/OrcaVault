@@ -94,7 +94,7 @@ def _protect_parent(protected, kind, raw):
         protected.add(kind + "/" + parent.casefold())
 
 
-def scan(root, loaded=None, *, protected=None):
+def scan(root, loaded=None, *, protected=None, mismatches=None):
     """Собрать публичные поля и при необходимости защитить родителей исключённых файлов."""
     records, issues, seen = {}, {}, {}
     if protected is None:
@@ -115,7 +115,12 @@ def scan(root, loaded=None, *, protected=None):
         try:
             raw = read(path)
             payload = public(kind, raw)
-            require(payload["name"] == path.stem, "Имя не совпадает с файлом")
+            if payload["name"] != path.stem:
+                issues[k] = "Имя не совпадает с файлом"
+                if mismatches is not None:
+                    mismatches[k] = dict(displayName=payload["name"], fileParent=payload.get("inherits"))
+                _protect_parent(protected, kind, raw)
+                continue
             records[k] = dict(
                 payload=payload, base_dir=base_dir, original=digest(raw), modified=int(path.stat().st_mtime)
             )

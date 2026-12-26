@@ -154,6 +154,27 @@ class NativePackage(TestCase):
         self.assertNotIn("error", result)
         return app
 
+    def test_pages_reports_actual_compatibility_and_unloaded_names(self):
+        a = self.open("A")
+        a.bundle.prints.find_preset("OV Child").is_compatible = False
+        a.bundle.filaments.find_preset("OV ABS").is_compatible = True
+        path = self.home / "A/user/default/process/wrong.json"
+        original = read(path.with_name("OV Spare.json"))
+        write(path, dict(original, name="Фигурки", print_settings_id="Фигурки", inherits="Missing base"))
+        rows = {r["key"]: r for r in a.call("connect", mode="orca")["rows"]}
+        self.assertEqual(rows["process/OV Child"].get("availability"), "incompatible")
+        self.assertEqual(rows["filament/OV ABS"]["availability"], "compatible")
+        self.assertEqual(rows["process/OV Spare"]["availability"], "unknown")
+        invalid = rows["process/wrong"]
+        self.assertEqual(invalid["displayName"], "Фигурки")
+        self.assertEqual(invalid["availability"], "notLoaded")
+        self.assertEqual(invalid["missingBase"], "Missing base")
+        self.assertFalse(invalid["local"])
+        self.assertNotIn("process/Фигурки", rows)
+        a.bundle.prints.find_preset("OV Child").is_compatible = True
+        child = next(r for r in a.call("status")["rows"] if r["key"] == P)
+        self.assertEqual(child["availability"], "compatible")
+
     def test_confirm_cleanup_once_for_both_pcs(self):
         a = self.enroll("A")
         state = a.call("status")

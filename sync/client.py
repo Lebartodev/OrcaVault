@@ -177,8 +177,8 @@ class Client:
             link["replace"] = disk["original"]
         return pid, link
 
-    def enroll(self, keys, choices=None, *, verify=None):
-        """Явное первичное включение. Сначала валидируем весь выбранный набор."""
+    def enroll(self, keys, choices=None, *, verify=None, detach=None):
+        """Проверить весь выбор по одному снимку до изменения связей и очереди."""
         h = self.inventory()
         local, bad = scan(self.root)
         if verify:
@@ -187,8 +187,11 @@ class Client:
         entries = self._entries(h, local, choices)
         graph = dependencies(entries, self.s["systems"])
         seq, errors = order(graph, keys)
-        require(not errors and seq, "Проверьте родителей и системные базы")
+        require(not errors and (seq or detach), "Проверьте родителей и системные базы")
         ids = self.by_key()
+        if detach:
+            require(verify and isinstance(detach, dict), "Нужно подтверждение")
+            require(not any(ids.get(k) in detach for k in seq), "Отключение нужного родителя запрещено")
         planned = {}
         for k in seq:
             require(k not in bad, "Проверьте файл и его загрузку в Orca")
@@ -204,13 +207,15 @@ class Client:
             pid, link = self._new_link(h, k, local.get(k), choices.get(k), graph[k])
             require(pid not in planned, "Конфликт имён или UUID")
             planned[pid] = link
+        if detach:
+            self._prepare_removal(h, local, bad, list(detach), "detach", detach)
         for pid, link in planned.items():
             self.links[pid] = link
             if pid in self.s["hidden"]:
                 self.s["hidden"].remove(pid)
             self.clear_offer(link["key"])
             self.log("Включён обмен", link["key"])
-        self.commit()
+        self.commit("outbox_commit" if detach else None)
 
     def _capture_one(self, k, parent, local, ids, latest):
         pid = ids[k]
@@ -396,6 +401,10 @@ class Client:
         require(confirmed and action in {"detach", "keep", "drop"} and pids, "Нужно подтверждение")
         h = self.inventory()
         local, bad = scan(self.root)
+        self._prepare_removal(h, local, bad, pids, action, expected)
+        self.commit("outbox_commit" if action != "keep" else None)
+
+    def _prepare_removal(self, h, local, bad, pids, action, expected):
         rows = []
         for pid in pids:
             link, row = self.links[pid], h.latest(pid)
@@ -442,7 +451,6 @@ class Client:
                         folder=row["folder"],
                     )
                 )
-        self.commit("outbox_commit" if rows else None)
 
     def rename_targets(self, local, bad):
         """Только однозначные пары обычных профилей с неизменными параметрами."""

@@ -35,6 +35,7 @@ def main():
         root = work / "A"
         router = Scheduler(root, moons)
         info = host(root)
+        info["compatible"] = {"process/OV Child": True, "process/OV Spare": True, "filament/OV ABS": False}
         print(json.dumps(page()), flush=True)
         for line in sys.stdin:
             req = json.loads(line)

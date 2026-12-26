@@ -64,6 +64,46 @@ class NativeConnection(TestCase):
         self.call("manual")
         self.assertEqual(len(self.server.inventories), 2)
 
+    def test_one_connection_for_mixed_selection_and_automatic_parent(self):
+        state = self.connect()
+        state = self.call(
+            "enable",
+            keys=["filament/OV ABS"],
+            generation=state["generation"],
+            stamp=state["stamp"],
+            confirmed=True,
+        )
+        old = next(r for r in state["rows"] if r["pid"])
+        self.server.inventories.clear()
+        sockets = set()
+        original = Handler.handle_item
+
+        def record(handler):
+            sockets.add(handler.connection)
+            original(handler)
+
+        with (
+            patch.object(Handler, "protocol_version", "HTTP/1.1"),
+            patch.object(Handler, "do_GET", record),
+            patch.object(Handler, "do_POST", record),
+        ):
+            result = self.call(
+                "selection",
+                keys=[P, "machine/OV Machine"],
+                detach={old["pid"]: old["ref"]},
+                generation=state["generation"],
+                stamp=state["stamp"],
+                confirmed=True,
+            )
+        self.assertEqual(len(sockets), 1)
+        self.assertEqual(len(self.server.inventories), 3)
+        self.assertEqual(
+            {r["key"] for r in result["rows"] if r["pid"]}, {P, "machine/OV Machine", "process/OV Parent"}
+        )
+        self.assertEqual([r["pid"] for r in result["trash"]], [old["pid"]])
+        self.assertIn(old["key"], loaded(self.root))
+        self.assertFalse(result["queued"] or result["errors"])
+
     def test_missing_namespace_for_meta_still_needs_full_check(self):
         _, server, url = self.endpoint(empty=True)
         self.host["address"] = url

@@ -59,6 +59,22 @@ class PageTests(unittest.TestCase):
         self.response = execute(self.router, dict(env, **args), self.info)
         return self.response
 
+    def test_selection_rejects_bad_removal_or_required_parent_before_enrolling(self):
+        state = self.call("enable", keys=["process/OV Parent"])
+        parent = next(r for r in state["rows"] if r["pid"])
+        for key, ref, message in (
+            ("process/OV Child", parent["ref"], "родителя"),
+            ("filament/OV ABS", "old", "сверку"),
+            ("process/missing", parent["ref"], "родителей"),
+        ):
+            with self.assertRaisesRegex(ValueError, message):
+                self.call("selection", keys=[key], detach={parent["pid"]: ref})
+            state = self.call("status")
+            self.assertEqual([r["key"] for r in state["rows"] if r["pid"]], ["process/OV Parent"])
+            self.assertFalse(state["queued"] or state["trash"])
+        state = self.call("selection", keys=[], detach={parent["pid"]: parent["ref"]})
+        self.assertEqual(len(state["trash"]), 1)
+
     def test_status_uses_one_disk_snapshot(self):
         with patch("files.profile_dir", wraps=profile_dir) as directories:
             result = self.call("status")

@@ -1,8 +1,9 @@
 "use strict";
-// Состояние синхронизации приходит только из исполнителя. Здесь хранятся фильтры и фокус.
+// Исполнитель хранит подтверждённые связи. До нажатия «Синхронизировать» выбор остаётся на странице.
 const $=id=>document.getElementById(id);
 const sections=['overview','profiles','history','trash','log','settings'];
 const kinds=['machine','process','filament'];
+const groupNames={machine:'machines',process:'processes',filament:'filaments'};
 const colors={machine:'blue',process:'purple',filament:'green'};
 const paths={
  overview:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
@@ -42,12 +43,12 @@ const box=(cls,...args)=>el('div',cls,...args),txt=(v,cls='')=>el('span',cls,v),
 const nameOf=k=>k?.split('/').slice(1).join('/')||'—',kindOf=k=>k.split('/')[0];
 let lang='en',pref={lang:'auto',theme:'auto'},info={},model={bound:false},section='overview';
 let busy=false,request='',poll,timeout,toastTimer,focusBack;
-let pf,hf,opened,selected,chosen,detail,settings;
+let pf,hf,opened,draft,collapsed,chosen,detail,settings;
 let syncing=false,slowTimer,exitTimer,exitStamp;
 function reset(){
  exitStamp=null;syncing=false;
- pf={search:'',type:'',state:''};hf={pid:'',device:'',time:''};
- opened=null;selected=new Set();chosen=[];detail={mode:'params',q:'',diff:false};settings=null;
+ pf={search:'',type:'',state:'',availability:''};hf={pid:'',device:'',time:''};
+ opened=null;draft=new Map();collapsed=new Set();chosen=[];detail={mode:'params',q:'',diff:false};settings=null;
 }
 reset();
 const t=k=>(info.native&&messages[lang]['native_'+k])||
@@ -226,14 +227,35 @@ function receive({requestId:id,...msg}){
  if(switched||!msg.bound&&section!=='settings')section='overview';
  if(request==='status'&&!switched&&before===JSON.stringify(msg))return;
  if(request==='connect'&&msg.online){settings=null;toast(t('connected'),false);section='overview'}
- if(!['status','prefs','manual'].includes(request))selected.clear();
+ if(request==='selection')draft.clear();
+ // Не переносим намерение на другую привязку с тем же именем после фоновой сверки.
+ if(draft.size){
+  const rows=new Map(msg.rows.map(r=>[r.key,r]));
+  for(const [key,pid] of draft)if(rows.get(key)?.pid!==pid||!rows.has(key))draft.delete(key)
+ }
  if(request==='limit')settings=null;
  render()
 }
 function approve(action,fields){send(action,{...fields,confirmed:true})}
 function go(name){section=name;opened=null;hideMenu();render();$('main').scrollTop=0}
+function syncSelection(){
+ if(!draft.size||!model.online){send('manual');return}
+ const rows=model.rows.filter(r=>draft.has(r.key));
+ if(model.dirty||rows.some(lockedRow)){toast(t('Проверьте связь, правки и подтверждение'));return}
+ const additions=rows.filter(r=>!r.pid),removals=rows.filter(r=>r.pid);
+ const [one]=additions;
+ if(rows.length===1&&one?.local&&!one.remote&&!one.code.local.length&&section==='profiles'&&
+    !collapsed.has(kindOf(one.key))&&filteredRows().includes(one)&&
+    ['compatible','activePrinter'].includes(one.availability)&&!model.rows.some(r=>r.key===parentKey(one))){
+  approve('selection',{keys:[one.key],detach:{}});return
+ }
+ plan(additions,null,removals)
+}
 function syncButton(){
- const b=btn('sync','sync',()=>send('manual'),'primary',!model.bound||busy);b.dataset.sync='';b.title=t('sync');return b
+ const b=btn('sync','sync',syncSelection,'primary',!model.bound||busy);
+ b.dataset.sync='';b.title=t('sync');b.setAttribute('aria-label',t('sync'));
+ if(draft.size)b.append(el('b','count',draft.size));
+ return b
 }
 function clearCredentials(){
  document.querySelectorAll('input[type=password]').forEach(n=>n.value='')
@@ -271,7 +293,10 @@ function render(){
   for(const [id,name] of Object.entries(model.offers)){
    const list=model.rows.filter(r=>!r.pid&&nameOf(r.key)===name);
    if(list.length===1&&matches.some(r=>r.renameTarget===list[0].key))continue;
-   notice(t('offer')+' '+name+'?',list.length===1&&btn('enable','plus',()=>plan(list),'link'),btn('dismiss','close',()=>send('dismiss',{id}),'flat'))
+   if(list.length===1&&draft.has(list[0].key))continue;
+   notice(t('offer')+' '+name+'?',list.length===1&&btn('selectOffer','plus',()=>{
+    stage(list[0],true);filtered('')
+   },'link',blocked()||lockedRow(list[0])),btn('dismiss','close',()=>send('dismiss',{id}),'flat'))
   }
   for(const [k,v] of Object.entries(model.errors)){
    if(v==='networkPermission')notice(t('permissionSync'));
@@ -290,7 +315,7 @@ function render(){
  const draw={overview,profiles,history:historyView,trash:trashView,log:logView,settings:settingsView};
  draw[section](main)
 }
-function filtered(state){pf={search:'',type:'',state};selected.clear();go('profiles')}
+function filtered(state){pf={search:'',type:'',state,availability:''};collapsed.clear();go('profiles')}
 function overview(main){
  const dash=box('dash');main.append(title('overview'),dash);
  function card(id,ic,...children){
@@ -298,12 +323,12 @@ function overview(main){
  }
  card('connection','connection',box('split',el('strong','ell',info.active),model.online?tag('online','green','check'):tag('offline','red','warning')),
   kv('Moonraker',model.address),small('UUID · '+model.vault));
- card('exchange','sync',kv('last',iso(model.last)),kv('next',iso(model.next)),btn('sync','sync',()=>send('manual'),'link'));
+ card('exchange','sync',kv('last',iso(model.last)),kv('next',iso(model.next)),btn('sync','sync',syncSelection,'link'));
  const stats=box('statsbox');
- kinds.forEach((kind,i)=>{
+ kinds.forEach(kind=>{
   const rows=model.rows.filter(r=>kindOf(r.key)===kind),count=rows.filter(r=>r.pid).length;
   const bar=box(colors[kind]);bar.style.width=(100*count/(rows.length||1))+'%';
-  stats.append(box('stat',box('row',tile(kind,colors[kind]),txt(t(['machines','processes','filaments'][i]))),box('',el('strong','',count),small(' / '+rows.length)),box('track',bar)))
+  stats.append(box('stat',box('row',tile(kind,colors[kind]),txt(t(groupNames[kind]))),box('',el('strong','',count),small(' / '+rows.length)),box('track',bar)))
  });
  card('stats','profiles',stats);
  const alerts=card('attention','warning');
@@ -346,45 +371,125 @@ function matchState(r,s){
  if(s==='missing')return !!r.missing;
  return r.state===s
 }
+const profileName=r=>r.displayName||nameOf(r.key);
+const parentKey=r=>kindOf(r.key)+'/'+((r.local||r.remote)?.inherits||'');
+const lockedRow=r=>r.locked||['conflict','error','queued','missing','pending'].includes(r.state)||
+ r.availability==='notLoaded'||(!r.local&&!r.remote);
+const marked=r=>draft.has(r.key)?!r.pid:!!r.pid;
+function stage(r,checked){
+ if(checked===!!r.pid)draft.delete(r.key);
+ else draft.set(r.key,r.pid)
+}
 function filteredRows(){
- return model.rows.filter(r=>(!pf.type||pf.type===kindOf(r.key))&&matchState(r,pf.state)&&nameOf(r.key).toLowerCase().includes(pf.search.trim().toLowerCase()))
+ const query=pf.search.trim().toLowerCase();
+ return model.rows.filter(r=>(!pf.type||pf.type===kindOf(r.key))&&matchState(r,pf.state)&&
+  (!pf.availability||pf.availability===r.availability||pf.availability==='compatible'&&r.availability==='activePrinter')&&
+  profileName(r).toLowerCase().includes(query))
 }
 function profiles(main){
- const filterChange=()=>{selected.clear();opened=null;$('detail').hidden=true;grid()};
+ const filterChange=()=>{collapsed.clear();opened=null;$('detail').hidden=true;grid()};
  const filter=(label,ops,k)=>select(label,[['',t(label)],...ops.map(o=>[o,t(o)])],pf[k],v=>{pf[k]=v;filterChange()});
  const states=Object.keys(statuses).filter(k=>k!=='unverified'||inventoryMissing());
  const scope=box('');scope.id='scope';const sheet=box('');sheet.id='sheet';
+ const availability=select('compatibility',[['',t('anyPrinter')],['compatible',t('forActive')],
+  ...['incompatible','notLoaded','unknown'].map(k=>[k,t(k)])],pf.availability,v=>{pf.availability=v;filterChange()});
+ availability.title=t('compatibilityNote');
  main.append(title('profiles',small(t('total')+' · '+model.rows.length)),
-  box('tools',search('search',pf.search,v=>{pf.search=v;filterChange()}),filter('allTypes',kinds,'type'),filter('allStates',states,'state')),scope,sheet);
+  box('tools',search('search',pf.search,v=>{pf.search=v;filterChange()}),filter('allTypes',kinds,'type'),
+   filter('allStates',states,'state'),availability),scope,sheet);
  grid();if(opened)showDetail()
 }
+function selectionControls(rows){
+ const editable=rows.filter(r=>!collapsed.has(kindOf(r.key))&&!lockedRow(r));
+ const changeAll=checked=>{
+  if(busy&&request!=='status')return;
+  for(const r of editable)stage(r,checked);
+  grid()
+ };
+ const scope=$('scope');
+ scope.replaceChildren(btn('selectAll',null,()=>changeAll(true),'link',blocked()||editable.every(marked)),
+  btn('clear',null,()=>changeAll(false),'flat',blocked()||!editable.some(marked)),
+  txt(t('selected')+' · '+model.rows.filter(marked).length+' '+t('of')+' '+model.rows.length,'muted small'));
+ if(draft.size){
+  scope.append(txt(t('draftCount')+' · '+draft.size,'push accent'),
+   btn('discard',null,()=>{if(!busy||request==='status'){draft.clear();grid()}},'flat'))
+ }else scope.append(txt(t('draftNote'),'push small muted'));
+ $('head').querySelector('[data-sync]').replaceWith(syncButton())
+}
 function grid(){
- const rows=filteredRows(),scope=$('scope'),sheet=$('sheet'),sel=rows.filter(r=>selected.has(r.key));
- const affected=sel.filter(r=>r.pid),others=sel.filter(r=>!r.pid&&(r.local||r.remote));
- const caption=t('scope')+' · '+rows.length+'   /   '+t('selected')+' · '+sel.length;
- scope.replaceChildren(btn('selectAll',null,()=>{selected=new Set(rows.map(r=>r.key));grid()},'link',!rows.length),
-  btn('clear',null,()=>{selected.clear();grid()},'flat',!sel.length),txt(caption,'muted small'));
- if(sel.length)scope.append(btn(t('enable')+' ('+others.length+')','plus',()=>plan(others,null,true),'push',blocked()||!others.length),
-  btn(t('detach')+' ('+affected.length+')','minus',()=>removePlan(affected,'detach',true),'danger',blocked()||!affected.length));
+ const rows=filteredRows(),sheet=$('sheet');
+ selectionControls(rows);
  if(!rows.length){
   sheet.className='card';sheet.replaceChildren(empty(model.rows.length?'noMatch':'noProfile','search',model.rows.length?btn('reset',null,()=>filtered(''),'link'):null));return
  }
- const cells=rows.map(r=>{
-  const k=r.key,kind=kindOf(k),name=nameOf(k);
-  const mark=check(t('linked')+' '+name,r.pid,()=>{},r.locked||blocked()||r.state==='conflict'||(!r.local&&!r.remote));
-  mark.onclick=e=>{e.preventDefault();e.stopPropagation();r.pid?removePlan([r],'detach'):plan([r])};
+ const cells=[];
+ for(const kind of kinds){
+  const group=rows.filter(r=>kindOf(r.key)===kind);
+  if(!group.length)continue;
+  const folded=collapsed.has(kind);
+  const toggle=btn('','right',()=>{
+   if(folded)collapsed.delete(kind);else collapsed.add(kind);
+   grid();$('profiles').querySelector('[data-group="'+kind+'"]').focus({preventScroll:true})
+  },'flat');
+  toggle.dataset.group=kind;toggle.setAttribute('aria-expanded',String(!folded));
+  toggle.append(tile(kind,colors[kind]),txt(t(groupNames[kind]),'groupTitle'),small(group.filter(marked).length+' / '+group.length));
+  const heading=tr(toggle);heading.className='heading';heading.cells[0].colSpan=8;
+  cells.push(heading);
+  if(!folded)cells.push(...profileTree(group))
+ }
+ const node=table(['linked','name','availability','pc','printer','revision','when','status'],cells);node.id='profiles';
+ node.tHead.rows[0].cells[2].title=t('compatibilityNote');
+ const {scrollTop,scrollLeft}=sheet;
+ sheet.className='card scroll sheet';sheet.replaceChildren(node);
+ sheet.scrollTop=scrollTop;sheet.scrollLeft=scrollLeft
+}
+function profileTree(rows){
+ const children=new Map(),remaining=new Set(rows.map(r=>r.key)),result=[];
+ for(const row of rows){
+  const parent=parentKey(row);
+  if(!children.has(parent))children.set(parent,[]);
+  children.get(parent).push(row)
+ }
+ function add(row,depth){
+  if(!remaining.delete(row.key))return;
+  result.push(profileRow(row,depth));
+  for(const child of children.get(row.key)||[])add(child,depth+1)
+ }
+ const roots=rows.filter(r=>!remaining.has(parentKey(r)));
+ for(const root of roots)add(root,0);
+ // Даже при цикле наследования проблемные профили остаются видимыми.
+ for(const row of rows)if(remaining.has(row.key))add(row,0);
+ return result
+}
+function profileRow(r,depth){
+  const k=r.key,name=profileName(r);
+  const toggle=()=>{
+   if(mark.disabled||busy&&request!=='status'){mark.checked=marked(r);return}
+   stage(r,!marked(r));grid();focusRow(k)
+  };
+  const mark=check(t('linked')+' '+name,marked(r),toggle,lockedRow(r)||blocked());
+  mark.onclick=e=>e.stopPropagation();
   const menu=tool('actions','more',e=>{e.stopPropagation();const b=e.currentTarget.getBoundingClientRect();menuFor(r,b.left,b.bottom,e.currentTarget)});
   menu.setAttribute('aria-haspopup','menu');
   const dep=r.locked?txt('🔗','small'):null;if(dep)dep.title=t('required');
   const presence=exists=>txt(t(exists?'yes':'no'),exists?'present':'absent');
   const remote=inventoryMissing()?txt('—','absent'):presence(r.remote);
   if(inventoryMissing())remote.title=t('unknown');
-  const row=tr(mark,box('name',dep,el('b','',name),menu),box('row',icon(kind),t(kind)),presence(r.local),remote,r.version?'v'+r.version:'—',shortDate(r.at),status(r));
+  const action=draft.has(k)?txt(t(r.pid?'toDetach':'toEnable'),r.pid?'removeMark small':'accent small'):null;
+  const available=txt(t(r.availability),['activePrinter','compatible'].includes(r.availability)?'present':'muted');
+  const title=box('name',dep,el('b','',name),menu);
+  if(depth){
+   title.classList.add('child');
+   title.style.paddingLeft=Math.min(depth,3)*14+'px';
+   title.title=t('parent')+' · '+nameOf(parentKey(r))
+  }
+  const missing=r.missingBase&&txt(t('missingBase')+' · '+r.missingBase,'small removeMark');
+  const row=tr(mark,box('',title,action,missing),available,presence(r.local||r.displayName),remote,r.version?'v'+r.version:'—',shortDate(r.at),status(r));
   row.cells[6].title=iso(r.at);row.tabIndex=0;row.dataset.key=k;
-  row.classList.toggle('selected',selected.has(k));row.classList.toggle('active',opened===k);
-  row.setAttribute('aria-selected',String(selected.has(k)));
+  row.classList.toggle('selected',draft.has(k));row.classList.toggle('removing',draft.has(k)&&!!r.pid);
+  row.classList.toggle('active',opened===k);
+  row.setAttribute('aria-selected',String(marked(r)));
   const open=()=>{opened=k;detail={mode:'params',q:'',diff:false};grid();showDetail()};
-  const toggle=()=>{if(selected.has(k))selected.delete(k);else selected.add(k);grid();focusRow(k)};
   row.onclick=e=>e.ctrlKey||e.metaKey?toggle():open();
   row.oncontextmenu=e=>{e.preventDefault();menuFor(r,e.clientX,e.clientY,row)};
   row.onkeydown=e=>{
@@ -396,9 +501,6 @@ function grid(){
    }
   };
   return row
- });
- const tableNode=table(['linked','name','kind','pc','printer','revision','when','status'],cells);tableNode.id='profiles';
- sheet.className='card scroll sheet';sheet.replaceChildren(tableNode)
 }
 function focusRow(k){[...document.querySelectorAll('#profiles tr')].find(n=>n.dataset.key===k)?.focus({preventScroll:true})}
 function hideMenu(back=false){
@@ -485,10 +587,12 @@ function showDetail(){
  if(row.local&&row.remote)tools.append(btn('compare','compare',()=>comparePC(row)));
  panel.replaceChildren(box('stack',
   box('split',small(t('readOnly')),tool('close','close',closePanel)),
-  box('row',tile(kind,colors[kind]),el('h2','',nameOf(opened))),
+  box('row',tile(kind,colors[kind]),el('h2','',profileName(row))),
   box('wrap',status(row),(row.local||row.remote)&&small(t('source')+' · '+t(row.local?'pc':'printer'))),
   row.error&&box('notice',translate(row.error)),
-  kv('parent',data.inherits),modes,search('paramSearch',detail.q,v=>{detail.q=v;values()}),
+  row.missingBase&&box('notice',t('missingBase')+' · '+row.missingBase),
+  kv('availability',t(row.availability)),kind!=='machine'&&small(t('compatibilityNote')),
+  !row.missingBase&&kv('parent',row.fileParent||data.inherits||'—'),modes,search('paramSearch',detail.q,v=>{detail.q=v;values()}),
   el('label','row small',check(t('diffOnly'),detail.diff,v=>{detail.diff=v;values()}),t('diffOnly')),content,tools));
  values()
 }
@@ -531,18 +635,20 @@ function reviewCode(pid){
 function summary(up,down,del){
  return box('wrap',tag(t('uploads')+' · '+up,'green','up'),tag(t('downloads')+' · '+down,'blue','down'),tag(t('deletions')+' · '+del,del?'red':'neutral','trash'))
 }
-function scopeLabel(count){
- const filters=[pf.search,pf.type&&t(pf.type),pf.state&&t(pf.state)].filter(Boolean);
- return box('stack',el('b','',t('scope')+' · '+(filters.join(' / ')||t('all'))+' · '+count+' '+t('of')+' '+filteredRows().length),small(t('selectScope')))
-}
-function plan(rows,dir=null,mass=false){
+function plan(rows,dir=null,removals=[]){
  const keys=rows.map(r=>r.key),choices={},body=box('stack'),counter=box(''),entries=box('stack');
- if(mass)body.append(scopeLabel(rows.length));
+ const detach=Object.fromEntries(removals.map(r=>[r.pid,r.ref]));
+ if(!dir&&(pf.search||pf.type||pf.state||pf.availability||collapsed.size))body.append(small(t('selectScope')));
  body.append(counter,entries);
+ if(removals.length){
+  body.append(box('notice',icon('warning'),txt(t('warning'),'flex')));
+  for(const row of removals)body.append(box('row',icon(kindOf(row.key)),el('b','break',profileName(row)),txt(t('toDetach'),'push removeMark')))
+ }
  function build(){
-  let up=0,down=0,unresolved=false,overwrite=false;
+  let up=0,down=0,unresolved=false,overwrite=false,required=false;
   entries.replaceChildren();const seen=new Set();
   function add(row){
+   if(row.pid in detach)required=true;
    if(row.pid||seen.has(row.key))return;
    seen.add(row.key);
    const conflict=row.local&&row.remote&&row.state!=='same';
@@ -565,14 +671,18 @@ function plan(rows,dir=null,mass=false){
     const code=Object.fromEntries(keysWithCode.map(k=>[k,row[side][k]]));
     line.append(el('details','',el('summary','',t('review_code')),codeText(code)))
    }
+   if(row.availability==='incompatible')line.append(small(t('incompatible')+' · '+info.active));
    if(action)line.firstChild.append(txt(t(action),'push small muted'));entries.append(line)
   }
   rows.forEach(add);
   if(down)entries.append(small(t('restart')));
-  counter.replaceChildren(summary(up,down,0));if(overwrite)counter.append(box('notice',t('overwrite')));
-  ok.disabled=unresolved
+  counter.replaceChildren(summary(up,down,removals.length));
+  if(overwrite)counter.append(box('notice',t('overwrite')));
+  if(required)counter.append(box('notice',t('needsParent')));
+  ok.disabled=unresolved||required
  }
- const ok=ask(t('plan'),body,()=>approve('enable',{keys,choices}));build()
+ const ok=ask(t('plan'),body,()=>dir?approve('enable',{keys,choices}):approve('selection',{keys,choices,detach}),removals.length>0);
+ build()
 }
 function direction(row,action){
  if(!row.pid){plan([row],action);return}
@@ -580,9 +690,9 @@ function direction(row,action){
  ask(t(action)+' · '+nameOf(row.key),box('stack',box('notice',t('overwrite')),diffTable(row.local||{},row.remote||{},'pc','printer'),
   action==='download'&&small(t('restart'))),()=>approve(action,{pid:row.pid,op:row.ref}))
 }
-function removePlan(rows,action,mass=false){
+function removePlan(rows,action){
  const keep=action==='keep';
- const body=box('stack',mass&&scopeLabel(rows.length),summary(0,0,keep?0:rows.length),
+ const body=box('stack',summary(0,0,keep?0:rows.length),
   box('notice',t(({drop:'dropNote',keep:'keepNote'})[action]||'warning')));
  for(const r of rows)body.append(box('row',icon(kindOf(r.key)),txt(nameOf(r.key),'break')));
  const fields=action==='remove_remote'?{pid:rows[0].history,op:rows[0].ref}:{pids:rows.map(r=>r.pid),expected:Object.fromEntries(rows.map(r=>[r.pid,r.ref]))};
@@ -677,7 +787,8 @@ function logView(main){
   const isError=notice&&!!reason,waiting=group==='В очереди'||event==='Ожидает перезапуска';
   const label=isError?'error':waiting?event==='Ожидает перезапуска'?'pending':'queued':notice?'notice':'ok';
   const op=code?translate(group)+' · '+t(({manual:'sync',host:'host',enable:'enable'})[code]||code):isError?t('sync'):translate(event);
-  return tr(iso(at),op,subject?.includes('/')?nameOf(subject):translate(subject),
+  const profile=model.rows.find(r=>r.key===subject);
+  return tr(iso(at),op,profile?profileName(profile):subject?.includes('/')?nameOf(subject):translate(subject),
    tag(label,isError?'red':waiting?'blue':notice?'amber':'green',isError?'warning':waiting?'clock':notice?'warning':'check'),
    isError?translate(event):'—',isError?btn('retry','sync',()=>send('manual'),'link'):'')
  });
@@ -754,6 +865,7 @@ function nativeConnection(){
  submit.dataset.connect='';update();
  card.append(small(t(detected?'host':'manual')+' · '+info.active),
   box('wrap',label('address',addr),label('auth',auth),field),issue,box('wrap',submit,hint));
+ if(model.bound&&/\.local(:\d+)?\/?$/i.test(model.address))card.append(small(t('slowLocal')));
  if(detected){
   const restore=btn('useProfileAddress','machine',()=>{
    addr.value=detected;addr.oninput();addr.focus()
