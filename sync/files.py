@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from uuid import uuid4
 
 from presets import SYSTEM, digest, key, public, require
@@ -54,12 +55,16 @@ def write(path, value, *, create=False, hit=lambda _: None, expected=None, max_b
         temp.unlink(missing_ok=True)
 
 
+def valid_account(name):
+    return isinstance(name, str) and bool(
+        re.fullmatch(r"default|[0-9]{1,32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", name)
+    )
+
+
 def profile_dir(root):
     if root.name == ".orcavault":
         account = read(root / "installation.json")["account"]
-        require(
-            account == "default" or (account.isascii() and account.isdecimal()), "Проверьте папку профилей"
-        )
+        require(valid_account(account), "Проверьте папку профилей")
         return checked(root.parent / "user" / account)
     return checked(root / "user/default")
 

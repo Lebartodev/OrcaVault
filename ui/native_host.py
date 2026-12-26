@@ -13,7 +13,7 @@ from native_runtime import (
     STATE_ERROR,
     WORKER_ERROR,
     NativeWorker,
-    data_folder,
+    storage_context,
 )
 from transport import RemoteMoon
 
@@ -84,10 +84,16 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
             # При недоступном Plater инструкция остаётся во вкладке.
             pass
 
-    def _capture(self):
+    def _check_storage(self):
         if self.worker is None:
-            data = data_folder(orca.host.plugin.storage())
-            self.worker = NativeWorker(data, VERSION)
+            self.storage = orca.host.plugin.storage()
+            data, owner = storage_context(self.storage)
+            self.worker = NativeWorker(data, VERSION, owner)
+        elif self.worker.cloud_account and self.storage != orca.host.plugin.storage():
+            raise ValueError(ACCOUNT_ERROR)
+
+    def _capture(self):
+        self._check_storage()
         startup = current_thread() is not main_thread()
         host = snapshot({}, native=True, startup=startup)
         host["address"], host["mismatch"] = printer_address(host["address"])
@@ -151,6 +157,7 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
         except Empty:
             return
         try:
+            self._check_storage()
             active = orca.host.preset_bundle().current_printer_preset()
             address, invalid = printer_address(active.config_value("print_host"))
             same_host = self.worker.context and self.worker.context[:3] == (active.name, address, invalid)

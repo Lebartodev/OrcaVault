@@ -61,10 +61,12 @@ def bundle():
 
 
 def build():
-    target = ROOT / "dist/orcavault.py"
-    target.parent.mkdir(exist_ok=True)
-    target.write_text(bundle(), encoding="utf-8", newline="\n")
-    print(target.name, VERSION, target.stat().st_size, "bytes")
+    dist = ROOT / "dist"
+    code = bundle().encode("utf-8")
+    for target in (dist / "orcavault.py", dist / "cloud" / VERSION / "orcavault_win_x86_64.py"):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(code)
+        print(target.relative_to(dist), VERSION, len(code), "bytes")
 
 
 if __name__ == "__main__":

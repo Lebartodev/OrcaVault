@@ -7,7 +7,7 @@ from queue import Empty, Full, Queue
 from threading import Lock, Thread
 from uuid import uuid4
 
-from files import checked, read, write
+from files import checked, read, valid_account, write
 from finish import finish_pending
 from native_service import NativeService
 from presets import require, uid
@@ -20,25 +20,32 @@ LEGACY_ERROR = "Остановите старый исполнитель и уд
 NETWORK_ERROR = "Проверьте адрес, доступ к сети и состояние Moonraker"
 
 
-def data_folder(storage):
+def storage_context(storage):
+    """Orca 2.5.4 добавляет _subscribed/<аккаунт> перед ключом облачного плагина."""
     path = checked(Path(storage))
-    require(path.parent.name == "plugin_data" and path.parents[1].name == "orca_plugins", STATE_ERROR)
-    return checked(path.parents[2])
+    require(path.name != "_subscribed", STATE_ERROR)
+    base = path.parent
+    owner = None
+    if base.parent.name == "_subscribed":
+        owner = base.name
+        require(valid_account(owner) and owner != "default", ACCOUNT_ERROR)
+        base = base.parent.parent
+    require(base.name == "plugin_data" and base.parent.name == "orca_plugins", STATE_ERROR)
+    return checked(base.parent.parent), owner
 
 
-def account_folder(data, accounts):
+def account_folder(data, accounts, owner=None):
     user = checked(data / "user")
     require(user.is_dir(), ACCOUNT_ERROR)
-    candidates = accounts or {
-        p
-        for p in user.iterdir()
-        if p.is_dir() and (p.name == "default" or (p.name.isascii() and p.name.isdecimal()))
-    }
+    if owner is not None:
+        require(not accounts or accounts == {user / owner}, ACCOUNT_ERROR)
+        accounts = {user / owner}
+    candidates = accounts or {p for p in user.iterdir() if p.is_dir() and valid_account(p.name)}
     require(len(candidates) == 1, ACCOUNT_ERROR)
     folder = checked(next(iter(candidates)))
     name = folder.name
     require(folder.parent == user and folder.is_dir(), ACCOUNT_ERROR)
-    require(name == "default" or (name.isascii() and name.isdecimal() and len(name) <= 32), ACCOUNT_ERROR)
+    require(valid_account(name), ACCOUNT_ERROR)
     return name
 
 
@@ -79,9 +86,10 @@ def initialize_native(root, account, version):
 class NativeWorker:
     """Объекты Host сюда не попадают. Смена принтера отзывает уже поставленные задачи."""
 
-    def __init__(self, data, version):
+    def __init__(self, data, version, cloud_account=None):
         self.root = checked(data / ".orcavault")
         self.version = version
+        self.cloud_account = cloud_account
         self.inbox, self.outbox = Queue(maxsize=32), Queue()
         self.gate = Lock()
         self.epoch = self.running = 0
@@ -97,7 +105,7 @@ class NativeWorker:
         self.root.mkdir(exist_ok=True)
         if not self.lease:
             self.lease = lock_file(self.root / f"session-{os.getpid()}.lock")
-        self.account = account_folder(self.root.parent, accounts)
+        self.account = account_folder(self.root.parent, accounts, self.cloud_account)
         self.owner = lock_file(self.root / "worker.lock")
         try:
             initialize_native(self.root, self.account, self.version)

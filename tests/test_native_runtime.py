@@ -17,9 +17,9 @@ from native_runtime import (
     WORKER_ERROR,
     NativeWorker,
     account_folder,
-    data_folder,
     initialize_native,
     lock_file,
+    storage_context,
 )
 from presets import SYSTEM
 from transport import RemoteMoon
@@ -52,10 +52,10 @@ class NativeRuntime(TestCase):
     def test_storage_and_account_selection(self):
         storage = self.data / "orca_plugins/plugin_data/OrcaVault"
         storage.mkdir(parents=True)
-        self.assertEqual(data_folder(storage), self.data)
+        self.assertEqual(storage_context(storage), (self.data, None))
         for folder in (storage.parent, self.data / "other/plugin_data/OrcaVault"):
             with self.assertRaisesRegex(ValueError, STATE_ERROR):
-                data_folder(folder)
+                storage_context(folder)
         with self.assertRaisesRegex(ValueError, ACCOUNT_ERROR):
             account_folder(self.data, set())
         self.default.parent.mkdir(parents=True)
@@ -74,6 +74,21 @@ class NativeRuntime(TestCase):
             invalid.mkdir()
             with self.assertRaisesRegex(ValueError, ACCOUNT_ERROR):
                 account_folder(self.data, {invalid})
+
+    def test_cloud_storage_fails_closed_for_incomplete_or_untrusted_paths(self):
+        base = self.data / "orca_plugins/plugin_data"
+        for path in (
+            base / "_subscribed",
+            base / "_subscribed/123",
+            base / "_subscribed/default/plugin",
+            base / "_subscribed/１２/plugin",
+            base / "_subscribed/abcdefgh-1234-1234-1234-123456789012/plugin",
+            base / "_subscribed/123/extra/plugin",
+            base / "other/123/plugin",
+            self.data / "other/plugin_data/_subscribed/123/plugin",
+        ):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                storage_context(path)
 
     def test_upgrade_preserves_device_and_refuses_account_change(self):
         device = uuid4().hex

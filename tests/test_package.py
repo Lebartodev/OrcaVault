@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from assets import VERSION
 from files import profile_path, read, write
-from package import bundle
+from package import build, bundle
 from presets import SYSTEM
 from store import Store
 
@@ -22,10 +22,10 @@ from .simulator import initialize, stand
 from .test_engine import ALL, D, P
 
 
-def presets(data, kind):
+def presets(data, kind, account="default"):
     collection = SimpleNamespace(edited_preset=lambda: SimpleNamespace(is_dirty=False))
     entries = {SYSTEM[kind]: SimpleNamespace(is_system=True, config_value=lambda _: None)}
-    for path in (data / "user/default" / kind).rglob("*.json"):
+    for path in (data / "user" / account / kind).rglob("*.json"):
         entries[path.stem] = SimpleNamespace(
             name=path.stem,
             file=str(path),
@@ -40,15 +40,15 @@ def presets(data, kind):
 
 
 class Pages:
-    def __init__(self, data, source):
-        storage = data / "orca_plugins/plugin_data/orcavault"
-        storage.mkdir(parents=True, exist_ok=True)
-        machine = presets(data, "machine")
+    def __init__(self, data, source, *, account="default", storage="orcavault"):
+        self.storage = data / "orca_plugins/plugin_data" / storage
+        self.storage.mkdir(parents=True, exist_ok=True)
+        machine = presets(data, "machine", account)
         self.active = machine.find_preset("OV Machine" if data.name == "A" else "OV Link")
         self.bundle = SimpleNamespace(
             printers=machine,
-            prints=presets(data, "process"),
-            filaments=presets(data, "filament"),
+            prints=presets(data, "process", account),
+            filaments=presets(data, "filament", account),
             current_printer_preset=lambda: self.active,
         )
         self.exiting = False
@@ -69,7 +69,7 @@ class Pages:
             LifecycleEvent=SimpleNamespace(PresetSaved=self.saved, PresetSelected=SimpleNamespace()),
             host=SimpleNamespace(
                 ui=self.ui,
-                plugin=SimpleNamespace(storage=lambda: str(storage)),
+                plugin=SimpleNamespace(storage=lambda: str(self.storage)),
                 preset_bundle=self.preset_bundle,
                 plater=lambda: SimpleNamespace(is_presets_dirty=lambda: self.dirty),
                 app_info=lambda: {"language": "en"},
@@ -111,7 +111,7 @@ class Pages:
     def close(self, exiting=True):
         self.exiting = exiting
         self.page.on_unload()
-        worker = self.page.worker.thread
+        worker = self.page.worker and self.page.worker.thread
         if worker:
             worker.join(timeout=3)
             if worker.is_alive():
@@ -133,14 +133,16 @@ class NativePackage(TestCase):
         for name in "AB":
             prepare(self.home / name, self.vault, self.server.server_port)
 
-    def open(self, name):
-        app = Pages(self.home / name, self.source)
+    def open(self, name, **options):
+        app = Pages(self.home / name, self.source, **options)
         self.addCleanup(app.close)
         return app
 
-    def enroll(self, name):
-        app = self.open(name)
-        self.assertTrue(app.call("hello")["native"])
+    def enroll(self, name, **options):
+        app = self.open(name, **options)
+        hello = app.call("hello")
+        self.assertNotIn("disabled", hello)
+        self.assertTrue(hello["native"])
         self.assertFalse(app.call("status")["bound"])
         self.assertTrue(app.call("connect", mode="orca")["online"])
         result = app.call("enable", keys=ALL)
@@ -179,6 +181,46 @@ class NativePackage(TestCase):
         self.assertNotIn("__PAGE__", app.page.get_ui())
         self.assertEqual(app.call("hello")["detected"], f"http://127.0.0.1:{self.server.server_port}")
         self.assertFalse(self.server.posts)
+
+    def test_build_for_plugin_hub_matches_local_package(self):
+        with patch("package.ROOT", self.home), patch("package.bundle", return_value=self.code):
+            build()
+        dist = self.home / "dist"
+        local = (dist / "orcavault.py").read_bytes()
+        self.assertEqual(local, self.code.encode("utf-8"))
+        self.assertEqual((dist / "cloud" / VERSION / "orcavault_win_x86_64.py").read_bytes(), local)
+
+    def test_cloud_install_reads_only_signed_in_profiles_and_resumes_queue(self):
+        account = "3944bcbb-7648-4c36-822b-78bcaa711a44"
+        data = self.home / "A"
+        root = data / ".orcavault"
+        profiles = data / "user/default"
+        profiles.rename(profiles.parent / account)
+        profiles.mkdir()
+        opts = dict(account=account, storage=f"_subscribed/{account}/plugin-1")
+        self.check_update(**opts)
+        self.assertEqual(read(root / "installation.json")["account"], account)
+        self.assertTrue(profile_path(root, P, False).is_relative_to(data / "user" / account))
+        self.assertFalse(list(profiles.iterdir()))
+
+    def test_cloud_rejects_another_accounts_presets_before_initialization(self):
+        app = self.open("A", storage="_subscribed/12345/plugin-1")
+        self.assertIn("disabled", app.call("hello"))
+        self.assertIn("error", app.call("connect", mode="orca"))
+        self.assertFalse((self.home / "A/.orcavault/installation.json").exists())
+        self.assertFalse(self.server.posts)
+
+    def test_cloud_account_switch_blocks_existing_session(self):
+        folder = self.home / "A/user/default"
+        folder.rename(folder.with_name("12345"))
+        app = self.open("A", account="12345", storage="_subscribed/12345/plugin-1")
+        self.assertNotIn("disabled", app.call("hello"))
+        self.assertTrue(app.call("connect", mode="orca")["online"])
+        app.storage = app.storage.parents[1] / "54321/plugin-1"
+        app.storage.mkdir(parents=True)
+        self.assertIn("error", app.call("status"))
+        self.assertIn("disabled", app.call("hello"))
+        self.assertEqual(read(self.home / "A/.orcavault/installation.json")["account"], "12345")
 
     def test_restart_notification_once_on_main_thread_and_only_for_downloads(self):
         a = self.enroll("A")
@@ -259,10 +301,13 @@ class NativePackage(TestCase):
         self.assertEqual(len([k for k in self.server.posts if not k.startswith("device_")]), 5)
 
     def test_update_preserves_offline_save_and_publishes_it_once(self):
+        self.check_update()
+
+    def check_update(self, **options):
         root = self.home / "A/.orcavault"
         # Меняем только версию пакета, чтобы проверить повторную инициализацию на той же схеме.
         with patch.object(self, "source", self.code.replace(VERSION, "0.9.9")):
-            old = self.enroll("A")
+            old = self.enroll("A", **options)
         before = old.call("prefs", lang="ru", theme="dark")
         self.server.offline = True
         child = profile_path(root, P, False)
@@ -273,7 +318,7 @@ class NativePackage(TestCase):
         queue = Store(root, self.vault).data["queue"]
         self.server.posts.clear()
 
-        updated = self.open("A")
+        updated = self.open("A", **options)
         after = updated.call("status")
         self.assertEqual(read(root / "installation.json")["version"], VERSION)
         for key in ("device", "prefs", "address"):
@@ -286,7 +331,7 @@ class NativePackage(TestCase):
         self.server.offline = False
         self.assertEqual(updated.call("manual")["queued"], 0)
         updated.close()
-        state = self.open("A").call("status")
+        state = self.open("A", **options).call("status")
         self.assertTrue(state["online"])
         self.assertTrue(state["hasInventory"])
         self.assertFalse(state["queued"] or state["errors"])
