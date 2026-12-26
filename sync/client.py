@@ -103,10 +103,10 @@ class Client:
 
     def history(self, db):
         h = History(db, self.vault)
-        if not getattr(self.moon, "can_compact", True):
+        if not self.moon.can_compact:
             for pid, link in self.links.items():
                 base = link["base"]
-                if base and (not same(h.rows.get(base["op"]), base) or pid in h.gone):
+                if base and (not h.confirms(base) or pid in h.gone):
                     h.errors[pid] = "Сервер не подтвердил общую ревизию"
         return h
 
@@ -315,7 +315,9 @@ class Client:
             self.unlink(pid)
             self.commit()
             return
-        if op in db:
+        if op in history.cut and history.cleanup_enabled:
+            require(history.confirms(row), "Содержимое операции изменилось")
+        elif op in db:
             # Ответ мог потеряться. Новые локальные ошибки не отменяют уже принятый POST.
             require(same(db[op], row), "Содержимое операции изменилось")
         elif op in history.cut:
@@ -512,12 +514,15 @@ class Client:
         )
         self.commit("outbox_commit")
 
-    def set_limit(self, limit, confirmed=False):
+    def set_limit(self, limit, confirmed=False, *, cleanup=False):
         require(confirmed and type(limit) is int and limit in LIMITS, "Подтвердите лимит")
         require(self.moon.supports_limit, "Очистка отключена")
         with self.moon.guard():
-            self.inventory()
-            self.moon.put_limit(limit)
+            h = self.inventory()
+            if (cleanup or h.cleanup_enabled) and not self.moon.can_compact:
+                self.moon.put_limit(limit, cleanup=True)
+            else:
+                self.moon.put_limit(limit)
         self.log("Лимит истории", str(limit))
         self.commit()
 
@@ -902,6 +907,30 @@ class Client:
             self.log("Получение подтверждено", k)
             self.commit("loaded_commit")
 
+    def compact_remote(self):
+        if not self.current() or self.h.errors:
+            return 0
+        now = int(self.clock())
+        if not self.moon.supports_limit or not next(self.h.obsolete(now), None):
+            return 0
+
+        # Сверяем заново перед короткой пачкой. Параллельные версии имеют собственные UUID.
+        fresh = self.inventory()
+        if fresh.limit != self.h.limit:
+            return 0
+        count = 0
+        deadline = time.monotonic() + 2
+        for row in fresh.obsolete(now):
+            if not self.current() or count >= 16 or time.monotonic() >= deadline:
+                break
+            pid = row["pid"]
+            if fresh.tips[pid] != self.h.tips.get(pid):
+                continue
+            self.moon.compact_revision(row, fresh.limit)
+            count += 1
+            self.hit("compact_revision")
+        return count
+
     def cycle(self, reason="manual", closed=False):
         if not self.current():
             return False
@@ -912,6 +941,10 @@ class Client:
             local = self.capture()
             self.publish()
             self.reconcile()
+            if not self.moon.can_compact and (removed := self.compact_remote()):
+                self.log("Очистка истории", str(removed))
+                # За время очистки могли прийти новые ветви. Проверяем их до планирования замены.
+                self.reconcile()
             require(self.current(), "Подключение сменилось")
             self.stage(local)
             self.commit("stage_commit")
@@ -925,7 +958,7 @@ class Client:
                         "План устарел",
                     )
                     self.apply_closed()
-            if self.current() and not self.h.errors and getattr(self.moon, "can_compact", True):
+            if self.moon.can_compact and self.current() and not self.h.errors:
                 removed = cleanup(self.moon, int(self.clock()), self.hit, self.current)
                 if removed:
                     self.log("Очистка истории", str(removed))

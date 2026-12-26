@@ -140,6 +140,25 @@ class NativePackage(TestCase):
         self.assertNotIn("error", result)
         return app
 
+    def test_confirm_cleanup_once_for_both_pcs(self):
+        a = self.enroll("A")
+        state = a.call("status")
+        self.assertFalse(state["compact"])
+        self.assertEqual(state["limit"], 25)
+        before = self.server.posts.copy()
+        a.call("limit", limit=10, cleanup=True, confirmed=False)
+        self.assertEqual(self.server.posts, before)
+        a.call("status")
+        result = a.call("limit", limit=10, cleanup=True)
+        self.assertTrue(result["compact"])
+        self.assertEqual(result["limit"], 10)
+        b = self.open("B")
+        remote = b.call("connect", mode="orca")
+        self.assertTrue(remote["compact"])
+        self.assertEqual(remote["limit"], 10)
+        self.assertEqual(remote["versions"], result["versions"])
+        self.assertEqual(self.server.posts.count("limit"), 1)
+
     def test_artifact(self):
         head = self.code.split("# ///\n", 1)[0].splitlines()[1:]
         meta = tomllib.loads("\n".join(line.removeprefix("# ") for line in head))

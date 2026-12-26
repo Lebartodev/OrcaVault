@@ -112,6 +112,7 @@ class NativeService:
             )
             moon = previous[2]
             vault = moon.initialize(confirmed=True)
+            moon.put_limit(25, cleanup=True)
         else:
             moon = _NativeMoon(
                 address, pinned, self.device, router.changed, auth=auth, secret=req.get("secret") or None

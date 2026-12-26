@@ -9,7 +9,7 @@ from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from files import unique_fields
-from history import LIMITS
+from history import LIMITS, boundary, check, cleanup_policy
 from presets import require, uid
 from rules import same
 
@@ -29,6 +29,8 @@ class MissingItem(ValueError):
 
 
 class Moon:
+    # Удалять целые ключи разрешено только под общей блокировкой всех писателей.
+    can_compact = True
     namespace = NS
     supports_limit = True
     secure = False
@@ -187,12 +189,10 @@ class RemoteMoon(Moon):
                 "Проверьте реквизиты",
             )
             require(self.secure or self.host in ("127.0.0.1", "::1"), "Для ключа требуется HTTPS")
-            self.auth = (
-                {"X-Api-Key": secret} if auth == "api-key" else {"Authorization": "Bearer " + secret}
-            )
+            self.auth = {"X-Api-Key": secret} if auth == "api-key" else {"Authorization": "Bearer " + secret}
 
     def guard(self):
-        # Неизменяемые ревизии допускают независимые публикации. Очистка выключена.
+        # Между компьютерами нет общей блокировки. Каждая новая версия получает свой ключ.
         return nullcontext()
 
     def reserve_revision(self, row):
@@ -224,13 +224,29 @@ class RemoteMoon(Moon):
         self._exchange("POST", "meta", {"schema": 2, "vault": self.vault})
         return self.identify()
 
-    def put_limit(self, value):
-        """Отдельное право настройки. Общий request не разрешает служебный ключ."""
+    def put_limit(self, value, *, cleanup=False):
+        """Старые числовые настройки не разрешают необратимую очистку."""
         require(self.supports_limit and self.writable and self.vault, "Запись в это хранилище запрещена")
         require(type(value) is int and value in LIMITS, "Подтвердите лимит")
         self.identify()
-        self._exchange("POST", "limit", value)
-        require(same(self.request("GET", "limit"), value), "Проверка записи не пройдена")
+        policy = cleanup_policy(self.vault, value) if cleanup else value
+        self._exchange("POST", "limit", policy)
+        require(same(self.request("GET", "limit"), policy), "Проверка записи не пройдена")
+
+    def compact_revision(self, row, limit):
+        """Одна замена под тем же UUID, без окна между созданием маркера и удалением."""
+        require(self.supports_limit and self.writable and self.vault, "Запись в это хранилище запрещена")
+        op = row["op"]
+        check(row, self.vault, op)
+        marker = boundary(row)
+        current = self.request("GET", op)
+        if same(current, marker):
+            return
+        require(same(current, row), "Содержимое операции изменилось")
+        self.identify()
+        require(same(self.request("GET", "limit"), cleanup_policy(self.vault, limit)), "Повторите сверку")
+        self._exchange("POST", op, marker)
+        require(same(self.request("GET", op), marker), "Проверка записи не пройдена")
 
     def request(self, method, key=None, value=None):
         if method != "GET":
@@ -239,6 +255,7 @@ class RemoteMoon(Moon):
                 and self.writable
                 and self.vault
                 and key
+                and not (isinstance(value, dict) and "cut" in value)
                 and re.fullmatch(r"(?:[a-f0-9]{32}|device_[a-f0-9]{32})", key),
                 "Запись в это хранилище запрещена",
             )

@@ -147,8 +147,10 @@ class NativeConnection(TestCase):
             self.connect(create=True)
         self.assertFalse(server.posts)
         self.assertTrue(self.connect()["createRequired"])
-        self.assertTrue(self.connect(create=True)["online"])
-        self.assertEqual(server.posts, ["meta", "device_" + self.device])
+        created = self.connect(create=True)
+        self.assertTrue(created["online"])
+        self.assertTrue(created["compact"])
+        self.assertEqual(server.posts, ["meta", "limit", "device_" + self.device])
         with self.assertRaises(ValueError):
             self.connect(create=True)
         self.start()

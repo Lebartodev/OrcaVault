@@ -251,3 +251,30 @@ for(const language of ["ru","en"]){
  assert.ok(draw("historyView").includes("OV Child · v1"));
  console.log(language,"offline, empty and cached history OK");
 }
+
+// Старое хранилище не меняет режим очистки до отдельного подтверждения.
+for(const language of ["ru","en"]){
+ ctx.language=language;
+ const labels=ctx.messages[language];
+ run(`reset();busy=false;lang=language;info={native:true,installed:true,active:"A"};model={
+  bound:true,online:true,hasInventory:true,compact:false,supportsLimit:true,
+  limit:10,address:"http://lab.local",stamp:"old",generation:1
+ }`);
+ const apply=()=>{
+  main.replaceChildren();
+  run('settingsView(document.getElementById("main"))');
+  main.find("button").at(-1).onclick();
+  return dialog.find("p")[0].children[0]
+ };
+ assert.equal(apply(),labels.enableCleanupConfirm);
+ dialog.find("footer")[0].find("button")[0].onclick();
+ assert.equal(sent.length,0);
+ apply();
+ dialog.find("footer")[0].find("button")[1].onclick();
+ const consent=sent.pop();
+ assert.deepEqual([consent.action,consent.limit,consent.cleanup,consent.confirmed],["limit",10,true,true]);
+ run('busy=false;model.compact=true');
+ assert.equal(apply(),labels.limitConfirm);
+ dialog.close();
+ console.log(language,"cleanup opt-in and cancel OK");
+}

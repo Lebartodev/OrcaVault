@@ -1,7 +1,9 @@
 """Лимит просмотра на Moonraker без блокировки между клиентами."""
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -51,6 +53,7 @@ class RemoteHistory(Stand):
             head = revision(self.vault, pid, "other", self.now, "save", "filament", payload, [head])
             self.moon.put(head["op"], head)
         self.a = self.restart(self.a)
+        self.moon = self.a.moon
         return pid
 
     def remove(self, mode="detach"):
@@ -200,6 +203,279 @@ class RemoteHistory(Stand):
         self.assertEqual(original, self.moon.inventory())
         self.assertEqual(set(original), {"meta", "limit", *self.a.h.rows})
         self.assertEqual(len(self.a.h.rows), 103)
+
+    def enable_cleanup(self, limit=10):
+        self.submit(view(self.a, 1, {}), "limit", limit=limit, cleanup=True)
+        self.assertTrue(view(self.a, 1, {})["compact"])
+
+    def test_T07_migration_requires_consent_and_clears_payloads(self):
+        pid = self.grow(12)
+        self.a.set_limit(10, True)
+        self.sync(self.a)
+        self.assertEqual(len(self.a.h.versions(pid)), 12)
+        before = self.moon.inventory()
+        old = self.a.h.versions(pid)[-2:]
+        self.enable_cleanup()
+        after = self.moon.inventory()
+        self.assertEqual(len(self.b.inventory().versions(pid)), 10)
+        self.assertEqual(set(after), set(before))
+        for row in old:
+            marker = after[row["op"]]
+            self.assertNotIn("payload", marker)
+            self.assertNotIn("name", marker)
+            self.assertLess(len(str(marker)), len(str(row)))
+        for row in self.a.h.versions(pid):
+            self.assertEqual(row, before[row["op"]])
+        self.assertFalse(self.a.h.errors)
+        self.a.set_limit(0, True)
+        self.sync(self.a)
+        self.assertTrue(view(self.a, 1, {})["compact"])
+        self.assertEqual(len(self.a.h.versions(pid)), 10)
+
+    def test_T07_day_30_and_late_offline_edit_after_detach(self):
+        self.seed([F])
+        pid = self.a.by_key()[F]
+        self.enable_cleanup(0)
+        tomb = self.remove()
+        before = self.moon.inventory()
+        self.now += DAYS30 - 1
+        self.sync(self.a)
+        self.assertEqual(self.moon.inventory(), before)
+        self.now += 1
+        self.sync(self.a)
+        self.assertFalse(self.a.h.versions(pid))
+        self.assertFalse(view(self.a, 1, {})["trash"])
+        after = self.moon.inventory()
+        self.assertNotIn("OV ABS", str(after))
+        self.assertNotIn("nozzle_temperature", str(after))
+        self.assertEqual(after[tomb]["event"], "detach")
+        edit(self.b, F, nozzle_temperature=["253"])
+        self.sync(self.b)
+        self.assertNotIn(pid, self.b.links)
+        self.assertEqual(read(profile_path(self.b.root, F, False))["nozzle_temperature"], ["253"])
+        self.assertEqual(self.moon.inventory(), after)
+
+    def test_T15_pruned_base_needs_choice_after_retry(self):
+        self.seed([F])
+        pid = self.a.by_key()[F]
+        edit(self.b, F, filament_flow_ratio=["0.96"])
+        self.b.capture()
+        self.enable_cleanup()
+        for temp in range(251, 261):
+            edit(self.a, F, nozzle_temperature=[str(temp)])
+            self.sync(self.a)
+        self.assertIn(self.b.links[pid]["base"]["op"], self.history().cut)
+        self.b = self.restart(self.b)
+        self.assertEqual(set(self.b.conflicts[pid]["fields"]), {"*"})
+        self.assertEqual(len(self.b.h.versions(pid)), 11)
+        self.assertFalse(self.b.pending or self.b.queue)
+
+    def test_T15_late_edit_conflicts_with_purged_drop(self):
+        self.seed([F])
+        pid = self.a.by_key()[F]
+        self.enable_cleanup()
+        tomb = self.remove("drop")
+        self.now += DAYS30
+        self.sync(self.a)
+        self.assertFalse(self.a.h.versions(pid))
+        edit(self.b, F, nozzle_temperature=["254"])
+        self.sync(self.b)
+        refs = self.b.h.tips[pid]
+        self.assertIn(tomb, refs)
+        self.assertIn("*", self.b.conflicts[pid]["fields"])
+        self.assertFalse(self.b.pending)
+        side = "right" if refs[0] == tomb else "left"
+        self.b.resolve(pid, refs, {"*": side})
+        self.sync(self.b)
+        self.assertEqual(self.b.h.latest(pid)["payload"]["nozzle_temperature"], ["254"])
+
+    def test_two_cleaners_and_a_late_writer_keep_both_branches(self):
+        pid = self.grow(11)
+        head, *_, base = self.a.h.versions(pid)
+        self.a.set_limit(10, True, cleanup=True)
+        edit(self.b, F, nozzle_temperature=["270"])
+        self.b.capture()
+        late = self.b.queue[0]["row"]
+        self.assertEqual(late["parents"], [base["op"]])
+        # Два независимых чтения до очистки. В момент первой замены появляется новая ветка.
+        gate = Barrier(2, action=self.b.publish, timeout=8)
+
+        def run(client):
+            compact = client.moon.compact_revision
+
+            def concurrent(row, limit):
+                gate.wait()
+                compact(row, limit)
+
+            with patch.object(client.moon, "compact_revision", concurrent):
+                return client.cycle()
+
+        # Вторая копия очистителя пользуется своим хранилищем, без общей SQLite с писателем.
+        root = self.home / "observer/A"
+        prepare(root, self.vault, self.server.server_port)
+        other = self.client("observer/A")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(run, [self.a, other])), [True, True])
+        h = self.history()
+        self.assertFalse(h.errors)
+        self.assertIn(base["op"], h.cut)
+        self.assertEqual(h.rows[late["op"]], late)
+        self.assertEqual(h.rows[head["op"]], head)
+        self.assertCountEqual(h.tips[pid], [head["op"], late["op"]])
+        self.sync(self.b)
+        self.assertIn("*", self.b.conflicts[pid]["fields"])
+        self.assertEqual(self.server.posts.count(late["op"]), 1)
+
+    def test_cleanup_racing_with_valid_restore_keeps_restored_profile(self):
+        self.seed([F])
+        self.enable_cleanup()
+        pid = self.a.by_key()[F]
+        source = self.a.h.latest(pid)
+        tomb = self.remove()
+        self.b.restore(pid, source["op"], tomb, True)
+        restore = self.b.queue[0]["row"]
+        post = self.b._post
+
+        def delayed(job):
+            self.now += DAYS30
+            self.sync(self.a)
+            self.assertFalse(self.a.h.versions(pid))
+            post(job)
+
+        with patch.object(self.b, "_post", delayed):
+            self.sync(self.b)
+        h = self.history()
+        self.assertFalse(h.errors)
+        self.assertEqual(h.latest(pid), restore)
+        self.assertEqual(h.versions(pid), [restore])
+        self.assertNotIn(pid, self.b.links)
+        self.assertFalse(self.b.pending)
+
+    def test_lost_cleanup_reply_survives_restart(self):
+        pid = self.grow(12)
+        head = self.a.h.latest(pid)
+        self.a.set_limit(10, True, cleanup=True)
+        self.server.lose_reply = True
+        self.assertFalse(self.a.cycle())
+        self.assertEqual(len(self.history().cut), 1)
+        self.a = self.restart(self.a)
+        self.assertEqual(len(self.a.h.cut), 2)
+        self.assertEqual(self.a.h.latest(pid), head)
+        self.assertEqual(len(self.a.h.versions(pid)), 10)
+        self.assertFalse(self.a.queue or self.a.h.errors)
+
+    def test_lost_save_ack_followed_by_pruning_does_not_republish(self):
+        self.seed([F])
+        self.enable_cleanup()
+        pid = self.a.by_key()[F]
+        edit(self.b, F, nozzle_temperature=["251"])
+        self.server.lose_reply = True
+        self.assertFalse(self.b.cycle())
+        saved = self.b.queue[0]["row"]
+        head = saved
+        for temp in range(252, 262):
+            data = dict(head["payload"], nozzle_temperature=[str(temp)])
+            head = revision(self.vault, pid, "other", self.now, "save", "filament", data, [head])
+            self.moon.put(head["op"], head)
+        self.sync(self.a)
+        self.assertIn(saved["op"], self.a.h.cut)
+        posts = self.server.posts.copy()
+        self.b = self.restart(self.b)
+        self.assertFalse(self.b.queue or self.b.errors)
+        self.assertTrue(all(k == "device_" + self.b.device for k in self.server.posts[len(posts) :]))
+        self.assertEqual(self.b.h.latest(pid), head)
+        self.assertEqual(read(profile_path(self.b.root, F, False))["nozzle_temperature"], ["261"])
+
+    def test_change_to_unlimited_stops_outdated_cleanup(self):
+        pid = self.grow(11)
+        self.a.set_limit(10, True, cleanup=True)
+        compact = self.moon.compact_revision
+
+        def change_limit(row, limit):
+            self.b.set_limit(0, True)
+            compact(row, limit)
+
+        with patch.object(self.moon, "compact_revision", change_limit):
+            self.assertFalse(self.a.cycle())
+        self.sync(self.a)
+        self.assertEqual(len(self.a.h.versions(pid)), 11)
+        self.assertEqual(self.a.h.limit, 0)
+        self.assertFalse(self.a.h.cut)
+
+    def test_damaged_marker_blocks_cleanup_and_does_not_confirm_a_base(self):
+        pid = self.grow(12)
+        self.enable_cleanup()
+        base = self.b.links[pid]["base"]
+        op = base["op"]
+        marker = self.moon.inventory()[op]
+        with self.assertRaises(ValueError):
+            self.moon.request("POST", op, marker)
+        self.moon._exchange("POST", op, dict(marker, depth=4))
+        edit(self.b, F, nozzle_temperature=["258"])
+        before = self.server.posts.copy()
+        self.sync(self.b)
+        self.assertIn(pid, self.b.h.errors)
+        self.assertIn(F, self.b.errors)
+        self.assertEqual(len(self.b.queue), 1)
+        self.assertEqual(before, self.server.posts)
+
+    def test_T07_all_limits_in_batches_and_no_rehydration(self):
+        pid = self.grow(102)
+        self.enable_cleanup(0)
+        self.assertEqual(len(self.a.h.versions(pid)), 102)
+        for limit in (100, 50, 25, 10):
+            self.a.set_limit(limit, True)
+            for _ in range(12):
+                previous = len(self.a.h.versions(pid))
+                self.sync(self.a)
+                remaining = len(self.a.h.versions(pid))
+                self.assertLessEqual(previous - remaining, 16)
+                self.assertEqual(len(view(self.a, 1, {})["versions"][pid]), limit)
+                if remaining == limit:
+                    break
+            self.assertEqual(remaining, limit)
+            self.assertEqual(len(self.b.inventory().versions(pid)), limit)
+        before = self.moon.inventory()
+        self.a.set_limit(0, True)
+        self.sync(self.a)
+        self.assertEqual(len(self.a.h.versions(pid)), 10)
+        self.assertEqual(len(self.a.h.cut), 92)
+        after = self.moon.inventory()
+        before.pop("limit")
+        after.pop("limit")
+        self.assertEqual(before, after)
+
+    def test_earlier_limit_confirmation_expires_when_cleanup_mode_changes(self):
+        self.seed([F])
+        state = view(self.a, 1, {})
+        self.b.set_limit(25, True, cleanup=True)
+        with self.assertRaisesRegex(ValueError, "изменились"):
+            self.submit(state, "limit", limit=10)
+        self.assertEqual(self.b.inventory().limit, 25)
+
+    def test_expired_restore_is_refused_even_when_local_clock_moves_back(self):
+        self.seed([F])
+        self.enable_cleanup()
+        pid = self.a.by_key()[F]
+        source = self.a.h.latest(pid)["op"]
+        tomb = self.remove()
+        self.b.restore(pid, source, tomb, True)
+        self.now += DAYS30
+        self.sync(self.a)
+        self.now -= 86400
+        before = self.moon.inventory()
+        self.sync(self.b)
+        self.assertFalse(self.b.queue or self.b.h.visible_versions(pid, self.now))
+        self.assertEqual(self.moon.inventory(), before)
+
+    def test_existing_trash_survives_a_limit_reduction_until_expiry(self):
+        pid = self.grow(12)
+        self.remove()
+        self.enable_cleanup(10)
+        self.assertEqual(len(self.a.h.versions(pid)), 13)
+        self.now += DAYS30
+        self.sync(self.a)
+        self.assertFalse(self.a.h.versions(pid))
 
     def test_hidden_source_cannot_be_restored_by_id_or_retried(self):
         pid = self.grow(12)

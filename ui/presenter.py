@@ -78,7 +78,7 @@ def view(c, generation, host):
         bytes=c.moon.size,
         address=c.moon.address,
         reviews=c.reviews,
-        compact=getattr(c.moon, "can_compact", True),
+        compact=c.moon.can_compact or bool(c.h and c.h.cleanup_enabled),
         next=c.s["retry"] or (c.s["last_ok"] + 60 if c.s["last_ok"] else None),
     )
     return state
@@ -197,7 +197,7 @@ def change_profile(c, req, local, issues):
         case "restore":
             c.restore(req["pid"], req["op"], req["expected"], True)
         case "limit":
-            c.set_limit(req["limit"], True)
+            c.set_limit(req["limit"], True, cleanup=req.get("cleanup") is True)
         case _:
             raise ValueError("Неизвестная команда")
 
@@ -266,9 +266,7 @@ def service(router, run):
             try:
                 reply = execute(router, envelope["request"], envelope["host"])
             except (ValueError, KeyError, TypeError, OSError, Offline) as exc:
-                reply = dict(
-                    error=str(exc) if type(exc) is ValueError else "Проверьте связь и данные стенда"
-                )
+                reply = dict(error=str(exc) if type(exc) is ValueError else "Проверьте связь и данные стенда")
             try:
                 # История и обе копии профиля могут вместе превышать лимит одного файла.
                 write(marker.with_suffix(".out"), reply, max_bytes=64 * 1024 * 1024)

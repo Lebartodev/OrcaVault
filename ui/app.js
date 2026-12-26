@@ -571,7 +571,7 @@ function trashView(main){
   main.append(title('trash'),box('card',empty('inventoryUnavailable','trash')));
   return
  }
- main.append(title('trash',small(t('total')+' · '+model.trash.length)),box('tools',small(t('retention'))));
+ main.append(title('trash',small(t('total')+' · '+model.trash.length)),box('tools',small(t(model.compact===false?'retentionOff':'retention'))));
  if(!model.trash.length){main.append(box('card',empty('noTrash','trash')));return}
  const rows=[...model.trash].sort((a,b)=>b.at-a.at).map(r=>{
   const rev=model.versions[r.pid].find(v=>v.payload);
@@ -674,12 +674,18 @@ function settingsView(main){
  if(model.bound&&inventoryMissing()){
   container.append(box('card block stack',el('h2','row',icon('history'),t('history')),small(t('inventoryUnavailable'))))
  }else if(model.bound&&model.compact===false&&!model.supportsLimit){
-  container.append(box('card block stack',el('h2','row',icon('history'),t('history')),small(t('retention'))))
+  container.append(box('card block stack',el('h2','row',icon('history'),t('history')),small(t('retentionOff'))))
  }else if(model.bound){
   settings.limit??=String(model.limit??25);
   const limit=select('limit',[10,25,50,100,0].map(n=>[n+'',n||t('noLimit')]),settings.limit,v=>settings.limit=v);
-  const apply=btn('apply','check',()=>ask(t('limit')+' · '+(Number(settings.limit)||t('noLimit')),el('p','',t('limitConfirm')),()=>approve('limit',{limit:Number(settings.limit)})),'',blocked());
-  container.append(box('card block stack',el('h2','row',icon('history'),t('history')),small(t('limitNote')),model.compact===false&&small(t('retention')),box('wrap',txt(t('limit')),limit,apply)))
+  const migrate=model.compact===false;
+  const apply=btn(migrate?'enableCleanup':'apply','check',()=>{
+   const limit=Number(settings.limit);
+   ask(t('limit')+' · '+(limit||t('noLimit')),el('p','',t(migrate?'enableCleanupConfirm':'limitConfirm')),
+    ()=>approve('limit',{limit,cleanup:migrate}),migrate||limit>0)
+  },'',blocked());
+  container.append(box('card block stack',el('h2','row',icon('history'),t('history')),small(t('limitNote')),
+   small(t(migrate?'retentionOff':'retention')),box('wrap',txt(t('limit')),limit,apply)))
  }
  main.append(title('settings'),container)
 }

@@ -3,16 +3,21 @@
 from uuid import UUID, uuid4, uuid5
 
 from presets import SYSTEM, digest, key, require, uid, validate
-from rules import ancestors, common_base, frontier, merge
+from rules import ancestors, common_base, frontier, merge, same
 
 LIMITS = (10, 25, 50, 100, 0)
 DAYS30 = 30 * 86400
 DELETED = {"drop", "detach"}
+EVENTS = DELETED | {"save", "merge", "resolve", "rename", "restore"}
 
 
 def revision(vault, pid, device, at, event, kind, payload, parents=(), dep=None, folder=False):
     refs = sorted(p["op"] for p in parents)
-    name = payload["name"] if payload else parents[0]["name"]
+    name = (
+        payload["name"]
+        if payload
+        else next((p["name"] for p in parents if "cut" not in p), parents[0]["name"])
+    )
     row = dict(
         schema=2,
         vault=vault,
@@ -40,6 +45,19 @@ def revision(vault, pid, device, at, event, kind, payload, parents=(), dep=None,
     return row
 
 
+def check_lineage(row):
+    parents = row["parents"]
+    require(
+        row["event"] in EVENTS
+        and type(row["depth"]) is int
+        and row["depth"] > 0
+        and isinstance(parents, list)
+        and len(parents) == len(set(parents)) <= 2
+        and all(uid(p) for p in parents),
+        "Схема ревизии",
+    )
+
+
 def check(row, vault, op):
     require(
         row["schema"] == 2
@@ -49,16 +67,8 @@ def check(row, vault, op):
         and row["checksum"] == digest({k: v for k, v in row.items() if k != "checksum"}),
         "Неверная ревизия",
     )
-    require(
-        row["event"] in DELETED | {"save", "merge", "resolve", "rename", "restore"}
-        and type(row["folder"]) is bool
-        and type(row["at"]) is int
-        and type(row["depth"]) is int
-        and len(row["parents"]) == len(set(row["parents"])) <= 2,
-        "Схема ревизии",
-    )
-    for p in row["parents"]:
-        uid(p)
+    check_lineage(row)
+    require(type(row["folder"]) is bool and type(row["at"]) is int, "Схема ревизии")
     k = key(row["kind"], row["name"])
     if row["event"] in DELETED:
         require(row["payload"] is None and row["parents"], "Повреждена запись удаления")
@@ -72,10 +82,53 @@ def check(row, vault, op):
             uid(row["dep"])
 
 
+def cleanup_policy(vault, limit):
+    """Одно общее подтверждение для хранилища. Старый числовой лимит только скрывает версии."""
+    require(type(limit) is int and limit in LIMITS, "Неверный лимит истории")
+    return dict(vault=vault, keep=limit, cleanup=1)
+
+
+def boundary(row):
+    """Вместо тела оставляем связи, необходимые для проверки отставшей копии."""
+    marker = {k: row[k] for k in ("vault", "pid", "parents", "depth", "event")}
+    if row["event"] in DELETED:
+        marker.update(kind=row["kind"], folder=row["folder"], at=row["at"])
+    marker["source"] = row["checksum"]
+    marker["cut"] = digest([row["op"], marker])
+    return marker
+
+
+def check_boundary(marker, vault, op):
+    check_lineage(marker)
+    source = marker["source"]
+    require(
+        uid(op)
+        and marker["vault"] == vault
+        and isinstance(source, str)
+        and len(source) == 64
+        and same(marker, boundary(dict(marker, op=op, checksum=source))),
+        "Неверная граница истории",
+    )
+    if marker["event"] in DELETED:
+        require(
+            marker["parents"]
+            and marker["kind"] in SYSTEM
+            and type(marker["folder"]) is bool
+            and type(marker["at"]) is int,
+            "Повреждена запись удаления",
+        )
+
+
 class History:
     def __init__(self, items, vault):
         self.vault = vault
-        self.limit = items.get("limit", 25)
+        policy = items.get("limit", 25)
+        self.cleanup_enabled = isinstance(policy, dict)
+        if self.cleanup_enabled:
+            self.limit = policy.get("keep")
+            require(same(policy, cleanup_policy(vault, self.limit)), "Неверный лимит истории")
+        else:
+            self.limit = policy
         require(type(self.limit) is int and self.limit in LIMITS, "Неверный лимит истории")
         self.rows, self.graph, self.tips, self.errors, self.gone = {}, {}, {}, {}, {}
         self.cut, self.restorations, self.names = {}, {}, {}
@@ -90,14 +143,22 @@ class History:
             require(isinstance(row, dict), "Повреждена запись БД")
             pid = uid(row["pid"])
             if op == "gone_" + pid:
-                require(row["mode"] in DELETED and row["vault"] == self.vault, "Неверный маркер")
+                require(
+                    not self.cleanup_enabled and row["mode"] in DELETED and row["vault"] == self.vault,
+                    "Неверный маркер",
+                )
                 self.gone[pid] = row["mode"]
                 continue
             try:
-                if op.startswith("cut_"):
+                if "cut" in row:
+                    require(self.cleanup_enabled, "Неверная граница истории")
+                    check_boundary(row, self.vault, op)
+                    self.cut[op] = row
+                elif op.startswith("cut_"):
                     ref = uid(op[4:])
                     require(
-                        row["vault"] == self.vault
+                        not self.cleanup_enabled
+                        and row["vault"] == self.vault
                         and type(row["depth"]) is int
                         and all(uid(p) for p in row["parents"]),
                         "Неверная граница истории",
@@ -126,14 +187,25 @@ class History:
             ):
                 self.errors[pid] = "Нарушена цепочка предков"
             self.graph.setdefault(pid, {})[op] = parents
+        for op in self.cut:
+            self.rows.pop(op, None)
         for pid, graph in self.graph.items():
             refs = frontier(graph)
-            if not refs or any(ref in self.cut for ref in refs):
+            for ref in refs:
+                if ref not in self.cut:
+                    continue
+                marker = self.cut[ref]
+                if marker.get("event") not in DELETED or "cut" not in marker:
+                    self.errors[pid] = "Нет полной последней ревизии"
+                    break
+                # Удаление остаётся вершиной для поздней правки. Имени и данных профиля уже нет.
+                self.rows[ref] = dict(
+                    marker, op=ref, name=pid, payload=None, dep=None, checksum=marker["cut"]
+                )
+            if not refs:
                 self.errors[pid] = "Нет полной последней ревизии"
             if pid not in self.errors:
                 self.tips[pid] = refs
-        for op in self.cut:
-            self.rows.pop(op, None)
 
     def _index_names(self):
         for pid, refs in self.tips.items():
@@ -153,19 +225,42 @@ class History:
 
     def versions(self, pid):
         return sorted(
-            (self.rows[op] for op in self.graph.get(pid, {}) if op in self.rows),
+            (self.rows[op] for op in self.graph.get(pid, {}) if op not in self.cut),
             key=lambda r: (r["depth"], r["at"], r["op"]),
             reverse=True,
         )
 
+    def confirms(self, row):
+        op = row["op"]
+        if op in self.cut:
+            check(row, self.vault, op)
+            return same(self.cut[op], boundary(row))
+        return same(self.rows.get(op), row)
+
+    def expired(self, head, now):
+        return head["event"] in DELETED and (head["op"] in self.cut or now - head["at"] >= DAYS30)
+
+    def obsolete(self, now):
+        """Не трогаем спорные ветви и корзину до истечения срока. Сначала старые предки."""
+        if not self.cleanup_enabled or self.errors:
+            return
+        for pid in self.tips:
+            head = self.latest(pid)
+            if not head:
+                continue
+            if self.expired(head, now):
+                yield from reversed(self.versions(pid))
+            elif self.limit and head["event"] not in DELETED:
+                yield from reversed(self.versions(pid)[self.limit :])
+
     def visible_versions(self, pid, now):
-        """Ограничение просмотра не меняет граф для слияний и отставших клиентов."""
+        """До завершения очистки лимит уже действует для просмотра и восстановления."""
         head = self.latest(pid)
         if not head:
             return self.versions(pid)
-        deleted = head["event"] in DELETED
-        if deleted and now - head["at"] >= DAYS30:
+        if self.expired(head, now):
             return []
+        deleted = head["event"] in DELETED
         rows = self.versions(pid)
         # Пока запись в корзине, показываем и само удаление, и историю до него.
         return rows[: self.limit + int(deleted)] if self.limit else rows

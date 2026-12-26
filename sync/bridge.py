@@ -13,7 +13,7 @@ def plan_stamp(client, generation, history, local, issues):
     server = None
     if history:
         heads = {pid: [history.rows[ref]["checksum"] for ref in refs] for pid, refs in history.tips.items()}
-        server = [heads, history.errors, history.gone, history.limit]
+        server = [heads, history.errors, history.gone, history.limit, history.cleanup_enabled]
     return digest(
         [
             generation,
