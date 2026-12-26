@@ -194,9 +194,9 @@ class NativePackage(TestCase):
         thread, level, text = b.notices[0]
         self.assertIs(thread, main_thread())
         self.assertEqual(level, "regular")
-        self.assertIn("перезапуск", text.lower())
-        self.assertIn("OrcaVault", text)
-        self.assertNotIn("127.0.0.1", text)
+        self.assertEqual(
+            text, "OrcaVault · Получены изменения профилей. Чтобы применить их, перезапустите OrcaSlicer."
+        )
         b.page.on_message({"action": "observe"})
         b.call("manual")
         b.call("status")
@@ -222,7 +222,9 @@ class NativePackage(TestCase):
             b.page.on_message({"action": "observe"})
             time.sleep(0.03)
         self.assertEqual(len(b.notices), 1)
-        self.assertIn("restart", b.notices[0][2].lower())
+        self.assertEqual(
+            b.notices[0][2], "OrcaVault · Profile changes received. Restart OrcaSlicer to apply them."
+        )
         b.close(exiting=False)
         reopened = self.open("B")
         del reopened.ui.push_notification

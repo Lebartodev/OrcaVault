@@ -73,11 +73,9 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
         if language not in ("ru", "en"):
             language = self.language
         text = (
-            "OrcaVault · Получены изменения профилей. До перезапуска действуют прежние настройки. "
-            "Откройте OrcaVault перед выходом."
+            "OrcaVault · Получены изменения профилей. Чтобы применить их, перезапустите OrcaSlicer."
             if language.lower().startswith("ru")
-            else "OrcaVault · Profile changes received. Current settings stay active until restart. "
-            "Open OrcaVault before closing Orca."
+            else "OrcaVault · Profile changes received. Restart OrcaSlicer to apply them."
         )
         try:
             ui = orca.host.ui
