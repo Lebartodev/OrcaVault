@@ -104,7 +104,8 @@ table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px}
 th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 th{background:var(--soft);color:var(--muted);font-size:12px;font-weight:600;position:sticky;top:0;z-index:2}
 tbody tr:last-child td{border-bottom:0}
-#profiles{min-width:775px;table-layout:fixed}
+#profiles{min-width:775px;table-layout:fixed;--indent:0px}
+#profiles .nested{--indent:28px}
 #profiles th:first-child,#profiles td:first-child{text-align:center;width:66px}
 #profiles th:nth-child(2){width:auto}
 #profiles th:nth-child(3){width:111px}#profiles th:nth-child(4){width:55px}
@@ -115,8 +116,7 @@ tbody tr:last-child td{border-bottom:0}
 #profiles tbody tr:hover{background:var(--soft)}#profiles tbody tr.selected{background:var(--tint)}
 #profiles tbody tr.removing{background:var(--rose)}
 #profiles .heading td:first-child{padding:0;text-align:left;background:var(--soft)}
-#profiles .heading button{justify-content:flex-start;padding:7px 14px;min-width:100%;gap:10px}
-#profiles .heading.nested button{padding-left:42px}
+#profiles .heading button{justify-content:flex-start;padding:7px 14px 7px calc(14px + var(--indent));min-width:100%;gap:10px}
 #profiles .heading.nested td:first-child{background:var(--card)}
 #profiles .heading button[data-group=current]{background:var(--tint);color:var(--accent);padding-block:10px}
 #profiles [data-group=current] .groupTitle{font-size:15px}
@@ -130,9 +130,11 @@ tbody tr:last-child td{border-bottom:0}
 #profiles tbody tr.active td:first-child{box-shadow:inset 3px 0 var(--accent)}
 #profiles tbody tr.active:not(.selected){background:var(--soft)}
 #profiles td:first-child,#profiles td:nth-child(2){background:inherit}
-#profiles td:nth-child(2),#profiles th:nth-child(2){position:sticky;left:0;z-index:1}
+#profiles td:nth-child(2),#profiles th:nth-child(2){position:sticky;left:0;z-index:1;padding-left:calc(11px + var(--indent))}
 #profiles th:nth-child(2){z-index:3}
 #profiles .name{display:flex;align-items:center;gap:3px;font-weight:600}
+#profiles .nested .name{position:relative}
+#profiles .nested .dependency{position:absolute;right:calc(100% + 6px)}
 #profiles .name.child:before{content:'';width:10px;height:10px;flex:none;border:solid var(--muted);border-width:0 0 1px 1px;border-radius:0 0 0 3px;margin:-5px 4px 0 0}
 #profiles .name b{flex:1;min-width:0;overflow-wrap:anywhere}
 #profiles .badge{white-space:normal}#profiles .row{gap:6px}

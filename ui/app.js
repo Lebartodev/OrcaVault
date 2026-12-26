@@ -469,7 +469,7 @@ function grid(){
   toggle.append(tile(icon,colors[icon]),txt(label,'groupTitle'),small(items.filter(marked).length+' / '+items.length));
   const heading=tr(toggle);heading.className='heading'+(nested?' nested':'');heading.cells[0].colSpan=8;
   cells.push(heading);
-  if(!folded)cells.push(...profileTree(groupRows(group),id))
+  if(!folded)cells.push(...profileTree(group))
  }
  const node=table(['linked','name','availability','pc','printer','revision','when','status'],cells);node.id='profiles';
  node.tHead.rows[0].cells[2].title=t('compatibilityNote');
@@ -477,7 +477,8 @@ function grid(){
  sheet.className='card scroll sheet';sheet.replaceChildren(node);
  sheet.scrollTop=scrollTop;sheet.scrollLeft=scrollLeft
 }
-function profileTree(rows,group){
+function profileTree(group){
+ const rows=groupRows(group);
  const children=new Map(),remaining=new Set(rows.map(r=>r.key)),result=[];
  for(const row of rows){
   const parent=parentKey(row);
@@ -496,7 +497,7 @@ function profileTree(rows,group){
  return result
 }
 function profileRow(r,depth,group){
-  const k=r.key,name=group==='current'?t('printerProfile'):nameOf(k);
+  const k=r.key,name=group.id==='current'?t('printerProfile'):nameOf(k);
   const toggle=()=>{
    if(mark.disabled||busy&&request!=='status'){mark.checked=marked(r);return}
    stage(r,!marked(r));grid();focusRow(k)
@@ -505,13 +506,13 @@ function profileRow(r,depth,group){
   mark.onclick=e=>e.stopPropagation();
   const menu=tool('actions','more',e=>{e.stopPropagation();const b=e.currentTarget.getBoundingClientRect();menuFor(r,b.left,b.bottom,e.currentTarget)});
   menu.setAttribute('aria-haspopup','menu');
-  const dep=r.locked?txt('🔗','small'):null;if(dep)dep.title=t('required');
+  const dep=r.locked?txt('🔗','small dependency'):null;if(dep)dep.title=t('required');
   const presence=exists=>txt(t(exists?'yes':'no'),exists?'present':'absent');
   const remote=inventoryMissing()?txt('—','absent'):presence(r.remote);
   if(inventoryMissing())remote.title=t('unknown');
   const action=draft.has(k)?txt(t(r.pid?'toDetach':'toEnable'),r.pid?'removeMark small':'accent small'):null;
   const available=txt(t(r.availability),['activePrinter','compatible'].includes(r.availability)?'present':'muted');
-  const title=box('name',group==='vaultOnly'&&icon(kindOf(k)),dep,el('b','',name),menu);
+  const title=box('name',group.id==='vaultOnly'&&icon(kindOf(k)),dep,el('b','',name),menu);
   if(depth){
    title.classList.add('child');
    title.style.paddingLeft=Math.min(depth,3)*14+'px';
@@ -519,6 +520,7 @@ function profileRow(r,depth,group){
   }
   const row=tr(mark,box('',title,action),available,presence(r.local),remote,r.version?'v'+r.version:'—',shortDate(r.at),status(r));
   row.cells[6].title=iso(r.at);row.tabIndex=0;row.dataset.key=k;
+  if(group.nested)row.classList.add('nested');
   row.classList.toggle('selected',draft.has(k));row.classList.toggle('removing',draft.has(k)&&!!r.pid);
   row.classList.toggle('active',opened===k);
   row.setAttribute('aria-selected',String(marked(r)));

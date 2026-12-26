@@ -111,6 +111,19 @@ async function run(){
   assert.match(await row.innerText(),/Подходит/);
   assert.equal(await row.evaluate(r=>r.previousElementSibling.dataset.key),'process/OV Parent');
   assert.equal(await row.locator('.name').getAttribute('title'),'Базовый профиль · OV Parent');
+  const left=async selector=>(await loc(selector).boundingBox()).x;
+  const nameLeft=key=>left('[data-key="'+key+'"] .name b');
+  for(const width of [2300,960,1480]){
+   await p.setViewportSize({width,height:900});
+   const filament=await left('[data-group="filament"] .groupTitle');
+   const process=await left('[data-group="process"] .groupTitle');
+   assert.equal(await nameLeft('filament/OV PETG'),filament);
+   assert.equal(await nameLeft('process/OV Parent'),process);
+   assert.equal(await nameLeft('process/OV Spare'),process);
+   assert.ok(await nameLeft('process/OV Child')>process);
+   assert.ok(await nameLeft('machine/OV Machine')<filament);
+   assert.equal(await left('[data-key="filament/OV PETG"] input'),await left('[data-key="machine/OV Machine"] input'));
+  }
   await shot('02-printer-ru');
   await group.first().click();
   assert.deepEqual(await keys(),[]);
@@ -126,6 +139,7 @@ async function run(){
   assert.equal(await loc('[data-key="process/OV Draft"] input').isChecked(),false);
   await click('Отменить изменения');
   await click('Вся библиотека');
+  assert.equal(await nameLeft('filament/OV PETG'),await nameLeft('machine/OV Machine'));
   assert.match(await loc('[data-key="filament/OV ABS"]').innerText(),/Не подходит/);
   assert.doesNotMatch(await loc('#workspace').innerText(),/Фигурки/);
   assert.equal(await loc('#profiles [data-key]').count(),9);
