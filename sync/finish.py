@@ -29,7 +29,8 @@ def finish_pending(client):
     marker = "installation.json" if client.root.name == ".orcavault" else ".ov-stage-b"
     if read(client.root / marker)["device"] != client.device:
         return 0
-    if not same(Store(client.root, client.vault).data, client.s):
+    stored = Store(client.root, client.vault)
+    if stored.copies() or not same(stored.data, client.s):
         return 0
     probe = deepcopy(client, {id(client.h): client.h, id(client.moon): client.moon})
     disk, bad = scan(client.root, client.loaded, protected=probe.protected)

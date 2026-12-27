@@ -22,6 +22,7 @@ from native_runtime import (
     storage_context,
 )
 from presets import SYSTEM
+from store import Store
 from transport import RemoteMoon
 
 from .fixtures import prepare
@@ -122,7 +123,7 @@ class NativeRuntime(TestCase):
         worker.start(set())
         self.assertEqual(read(self.marker)["account"], "default")
 
-    def test_exclusive_worker_and_retry_after_close(self):
+    def test_exclusive_initialization_and_shared_device_across_windows(self):
         self.default.mkdir(parents=True)
         first, second = self.worker(), self.worker()
         self.root.mkdir()
@@ -131,8 +132,9 @@ class NativeRuntime(TestCase):
         self.assertFalse(self.marker.exists())
         first.start(set())
         first.start(set())
-        with self.assertRaisesRegex(ValueError, WORKER_ERROR):
-            second.start(set())
+        second.start(set())
+        self.assertTrue(second.thread.is_alive())
+        self.assertNotEqual(first.lease.name, second.lease.name)
         device = read(self.marker)["device"]
         self.close(first)
         second.start(set())
@@ -151,6 +153,25 @@ class NativeRuntime(TestCase):
         worker.start(set())
         self.assertTrue(worker.thread.is_alive())
         self.assertEqual(read(self.marker)["device"], device)
+
+    def test_stale_writer_cannot_erase_another_windows_queue(self):
+        self.root.mkdir(parents=True)
+        vault = uuid4().hex
+        first, stale = Store(self.root, vault), Store(self.root, vault)
+        first.data["queue"].append({"op": "saved"})
+        first.commit(lambda _: None)
+        stale.data["last_ok"] = 100
+        with self.assertRaises(ValueError):
+            stale.commit(lambda _: None)
+        self.assertEqual(Store(self.root, vault).data["queue"], [{"op": "saved"}])
+
+    def test_crashed_session_does_not_disable_future_scans(self):
+        self.default.mkdir(parents=True)
+        self.root.mkdir()
+        abandoned = self.root / "session-999999.lock"
+        abandoned.touch()
+        self.worker().start(set())
+        self.assertFalse(abandoned.exists())
 
     def test_only_last_session_can_apply_on_exit(self):
         self.default.mkdir(parents=True)

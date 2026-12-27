@@ -43,9 +43,10 @@ const box=(cls,...args)=>el('div',cls,...args),txt=(v,cls='')=>el('span',cls,v),
 const nameOf=k=>k?.split('/').slice(1).join('/')||'—',kindOf=k=>k.split('/')[0];
 let lang='en',pref={lang:'auto',theme:'auto'},info={},model={bound:false},section='overview';
 let busy=false,request='',poll,timeout,toastTimer,focusBack;
-let pf,hf,opened,draft,collapsed,chosen,detail,settings;
+let pf,hf,opened,draft,collapsed,chosen,detail,settings,reviewed;
 let syncing=false,slowTimer,exitTimer,exitStamp;
 function reset(){
+ reviewed=new Set();
  exitStamp=null;syncing=false;
  profileFilters(false);hf={pid:'',device:'',time:''};
  opened=null;draft=new Map();chosen=[];detail={mode:'params',q:'',diff:false};settings=null;
@@ -201,7 +202,9 @@ function receive({requestId:id,...msg}){
    settings.error=/HTTP (401|403)$/.test(msg.error)?'authDenied':msg.error==='timeout'?'connectTimeout':msg.error;
    render()
   }else toast(translate(msg.error));
-  if(!['status','hello'].includes(request))send('status');
+  if(request==='resolve'&&['Данные изменились. Обновите список','Ветки изменились. Сравните снова'].includes(msg.error)){
+   send('manual')
+  }else if(!['status','hello'].includes(request))send('status');
   return
  }
  if(msg.hello){
@@ -234,7 +237,13 @@ function receive({requestId:id,...msg}){
   for(const [key,pid] of draft)if(rows.get(key)?.pid!==pid||!rows.has(key))draft.delete(key)
  }
  if(request==='limit')settings=null;
- render()
+ render();
+ if(!msg.bound||blocked()||$('dialog').open||settings||waiting)return;
+ const pending=msg.rows?.find(row=>{
+  const c=msg.conflicts?.[row.pid];
+  return c?.before&&(request==='manual'||(c.mine&&!reviewed.has(c.refs.join('/'))))
+ });
+ if(pending)resolve(pending)
 }
 function approve(action,fields){send(action,{...fields,confirmed:true})}
 function go(name){section=name;opened=null;hideMenu();render();$('main').scrollTop=0}
@@ -684,9 +693,9 @@ function detailActions(row){
  if(row.local&&row.remote)tools.append(btn('compare','compare',()=>comparePC(row)));
  return tools
 }
-function ask(heading,body,fn,danger=false){
+function ask(heading,body,fn,danger=false,confirmKey='confirm'){
  const dialog=$('dialog'),cancel=btn(fn?'cancel':'close',null,()=>dialog.close());
- const ok=btn('confirm','check',()=>{
+ const ok=btn(confirmKey,'check',()=>{
   if(busy)return;
   if(fn()!==false)dialog.close()
  },danger?'danger':'primary');
@@ -802,7 +811,35 @@ function rename(row){
  const n=input('newName',nameOf(row.key));n.maxLength=180;
  ask(t('rename'),box('stack',small(t('renameNote')),label('newName',n)),()=>approve('rename',{pid:row.pid,op:row.ref,name:n.value.trim()}))
 }
+function reviewCopy(row,c){
+ const choices={},fields=Object.keys(c.fields);
+ const keys=new Set([c.before,c.ours,c.theirs].flatMap(obj=>Object.keys(obj)));
+ const changed=[...keys].filter(k=>json(c.before[k])!==json(c.ours[k])||json(c.before[k])!==json(c.theirs[k]));
+ const ready=()=>fields.every(k=>choices[k]);
+ const rows=changed.sort((a,b)=>Number(fields.includes(b))-Number(fields.includes(a))).map(k=>{
+  const show=obj=>Object.hasOwn(obj,k)?fmt(k,obj[k]):'∅';
+  const result=txt(show(c.result));
+  const item=tr(t(k),show(c.before),show(c.ours),show(c.theirs),result);
+  if(fields.includes(k)){
+   item.dataset.change='changed';
+   result.replaceChildren(select(k,[['',t('choose')],['left',t('yourCopy')],['right',t('printer')]],'',value=>{
+    choices[k]=value;ok.disabled=!ready();
+    selected.replaceChildren(value?show(value==='left'?c.ours:c.theirs):'')
+   }));
+   const selected=el('b','');
+   result.append(selected)
+  }
+  return item
+ });
+ const body=box('stack',small(t(fields.length?'checkCopy':'checkMerged')),
+  table(['field','was','yourCopy','printer','mergeResult'],rows,'diff merge-preview'));
+ const ok=ask(t('staleCopy')+' · '+nameOf(row.key),body,
+  ()=>approve('resolve',{pid:row.pid,refs:c.refs,choices}),false,'mergeSend');
+ ok.disabled=!ready();
+ reviewed.add(c.refs.join('/'))
+}
 function resolve(row){
+ if(model.conflicts[row.pid].before)return reviewCopy(row,model.conflicts[row.pid]);
  const c=model.conflicts[row.pid],body=box('stack',small(t('choiceNote'))),choices={};
  const ok=ask(t('resolve')+' · '+nameOf(row.key),body,()=>approve('resolve',{pid:row.pid,refs:c.refs,choices}));ok.disabled=true;
  for(const [field,values] of Object.entries(c.fields)){

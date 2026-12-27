@@ -17,7 +17,7 @@ from presets import (
     require,
     system_parent,
 )
-from rules import order, same
+from rules import merge, order, same
 from store import Store
 from transport import Offline
 
@@ -254,6 +254,63 @@ class Client:
         )
         self.queue_row(row, disk["payload"])
 
+    def _capture_windows(self, ids, local, last):
+        captured = set()
+        for number, item in self.store.copies():
+            k, pid = item["key"], item["pid"]
+            if ids.get(k) != pid:
+                continue
+            captured.add(k)
+            link = self.links[pid]
+            if item["payload"] is None:
+                link["other_window"] = True
+                self.store.consumed.append((number,))
+                continue
+            latest = last.get(pid)
+            if k in self.errors or "replace" in link or link["fresh"] or (latest and not latest["saved"]):
+                self.issue(k, "Проверьте локальные изменения")
+                continue
+            kind = k.split("/")[0]
+            payload = public(kind, item["payload"])
+            before = public(kind, item["before"])
+            require(payload["name"] == before["name"] == k.split("/")[1], "Проверьте локальные изменения")
+            parent = payload.get("inherits", "")
+            dep = None
+            if not system_parent(kind, parent, self.s["systems"]):
+                base = key(kind, parent)
+                dep = ids.get(base)
+                if not dep or not local.get(base, {}).get("base_dir") or base in self.errors:
+                    self.issue(k, "Нужен проверенный родитель")
+                    continue
+            old = latest["row"] if latest else link["base"]
+            if not old or old["folder"] != item["folder"]:
+                self.issue(k, "Проверьте локальные изменения")
+                continue
+            if not same(old["payload"], payload):
+                row = revision(
+                    self.vault,
+                    pid,
+                    self.device,
+                    self.clock(),
+                    "save",
+                    kind,
+                    payload,
+                    [old],
+                    dep,
+                    item["folder"],
+                )
+                self.queue_row(row, payload)
+                last[pid] = self.queue[-1]
+                last[pid].update(before=before, session=item["session"], origin=item.get("origin"))
+                self.pending.pop(pid, None)
+            if same(local.get(k, {}).get("payload"), payload):
+                link.pop("other_window", None)
+            else:
+                # Не считать чужой JSON следующим сохранением при очередной сверке.
+                link["other_window"] = True
+            self.store.consumed.append((number,))
+        return captured
+
     def capture(self):
         """Сначала записываем снимок и предка локально. Здесь нет сети."""
         loaded = self.s.get("last_loaded", {}) if self.root.name == ".orcavault" else None
@@ -277,10 +334,25 @@ class Client:
                 self.missing[pid] = k
                 self.issue(k, "Профиль исчез. Требуется решение")
         last = {j["row"]["pid"]: j for j in self.queue}
+        captured = self._capture_windows(ids, local, last)
+        shared = self.root.name == ".orcavault" and len(list(self.root.glob("session-*.lock"))) > 1
         for k in seq:
             if k not in ids or k in self.errors:
                 continue
             pid = ids[k]
+            latest = last.get(pid)
+            link = self.links[pid]
+            if link.get("other_window") and not latest:
+                if same(local[k]["payload"], link["content"]):
+                    link.pop("other_window")
+                else:
+                    self.issue(k, "Не удалось сверить копию профиля")
+                continue
+            if k in captured or (latest and "before" in latest):
+                continue
+            if shared and link["base"] and not latest:
+                # Содержимое общего JSON ещё не указывает, в каком окне его сохранили.
+                continue
             parent = graph[k][0] if graph[k] else None
             self._capture_one(k, parent, local, ids, last.get(pid))
         self.commit("outbox_commit" if self.queue else None)
@@ -310,6 +382,19 @@ class Client:
         if row["event"] in DELETED:
             require(not self.dependents(pid, history), "Родитель ещё используется")
         require(self.moon.reserve_revision(row), "Не хватает места для новой версии")
+
+    @staticmethod
+    def _stale(job, history):
+        if "before" not in job:
+            return False
+        row = job["row"]
+        head = history.latest(row["pid"])
+        return (
+            not head
+            or row["parents"] != [head["op"]]
+            or job.get("origin") not in (None, head["op"])
+            or not same(job["before"], history.effective(head))
+        )
 
     def _publish_one(self, job, db):
         row = job["row"]
@@ -342,13 +427,16 @@ class Client:
             self.commit()
             return
         else:
+            if self._stale(job, history):
+                return
             if row["event"] == "restore":
                 # После подтверждения могли измениться срок, доступные версии или предки.
                 try:
                     expected = row["parents"][0] if len(row["parents"]) == 1 else None
                     source = history.restore_source(pid, job.get("source"), expected, self.clock())
                     require(
-                        source and all(same(source[k], row[k]) for k in ("kind", "folder", "payload", "dep")),
+                        source
+                        and all(same(source[k], row[k]) for k in ("kind", "folder", "payload", "dep")),
                         "Проверьте версию и подтвердите",
                     )
                     history.check_inheritance(row)
@@ -378,10 +466,14 @@ class Client:
             return
         with self.moon.guard():
             db = self.moon.inventory()
+            waiting = set()
             for job in self.queue.copy():
                 require(self.current(), "Подключение сменилось")
-                if job in self.queue:
+                pid = job["row"]["pid"]
+                if job in self.queue and pid not in waiting:
                     self._publish_one(job, db)
+                    if job in self.queue:
+                        waiting.add(pid)
 
     def unlink(self, pid):
         self.queue[:] = [job for job in self.queue if job["row"]["pid"] != pid]
@@ -551,8 +643,55 @@ class Client:
         )
         self.commit("outbox_commit")
 
+    def _window_review(self, job, h):
+        pid = job["row"]["pid"]
+        head = h.latest(pid)
+        if not head or not head["payload"] or label(head) != label(job["row"]):
+            self.issue(label(job["row"]), "Ветки изменились. Сравните снова")
+            return
+        before, ours, theirs = job["before"], job["row"]["payload"], h.effective(head)
+        result, fields = merge(before, ours, theirs)
+        self.conflicts[pid] = dict(
+            refs=[job["row"]["op"], head["op"]],
+            fields=fields,
+            before=before,
+            ours=ours,
+            theirs=theirs,
+            result=result,
+            session=job["session"],
+        )
+
     def resolve(self, pid, refs, choices):
         h = self.inventory()
+        job = next((j for j in self.queue if j["row"]["pid"] == pid), None)
+        if job and "before" in job:
+            old, head = job["row"], h.latest(pid)
+            require(
+                head and head["payload"] and label(head) == label(old) and refs == [old["op"], head["op"]],
+                "Ветки изменились. Сравните снова",
+            )
+            theirs = h.effective(head)
+            payload, fields = merge(job["before"], old["payload"], theirs, choices)
+            require(not fields and not self.dirty, "Выберите каждое спорное поле")
+            require(
+                payload.get("inherits") == theirs.get("inherits") and old["dep"] == head["dep"],
+                "Нужен проверенный родитель",
+            )
+            row = revision(
+                self.vault,
+                pid,
+                self.device,
+                self.clock(),
+                "save",
+                old["kind"],
+                payload,
+                [head],
+                head["dep"],
+                head["folder"],
+            )
+            job.update(row=row, before=theirs, origin=head["op"], attempts=0, status="waiting")
+            self.commit("outbox_commit")
+            return
         require(h.tips.get(pid) == refs and len(refs) >= 2, "Ветки изменились. Сравните снова")
         row, conflict = h.combine(pid, choices)
         require(not conflict and not self.dirty, "Выберите каждое спорное поле")
@@ -569,7 +708,9 @@ class Client:
             "Проверьте версию и подтвердите",
         )
         k = label(source)
-        require(h.names.get(k.casefold(), pid) == pid and self.by_key().get(k, pid) == pid, "Это имя занято")
+        require(
+            h.names.get(k.casefold(), pid) == pid and self.by_key().get(k, pid) == pid, "Это имя занято"
+        )
         h.check_inheritance(source)
         self.queue_row(
             revision(
@@ -624,6 +765,12 @@ class Client:
                 except ValueError:
                     self.issue(self.links[pid]["key"], "Проверьте поля после слияния")
             if not merged:
+                seen = set()
+                for job in self.queue:
+                    pid = job["row"]["pid"]
+                    if pid not in seen and pid not in h.errors and self._stale(job, h):
+                        self._window_review(job, h)
+                    seen.add(pid)
                 return
             self.commit("merge_commit")
             self.publish()

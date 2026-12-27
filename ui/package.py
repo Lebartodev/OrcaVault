@@ -21,7 +21,7 @@ ENGINE = [
     "bridge",
     "finish",
 ]
-PAGES = ["presenter", "adapter", "native_service", "native_runtime", "native_host"]
+PAGES = ["presenter", "adapter", "working_copy", "native_service", "native_runtime", "native_host"]
 SHARED = {"match", "system_values", "snapshot"}
 
 

@@ -4,6 +4,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from ipaddress import ip_address
 
+from client import Client
 from files import checked, read, write
 from presenter import ConnectedMoon, execute
 from presets import key, require, uid
@@ -84,6 +85,7 @@ class NativeService:
             self.ips.clear()
         self.router = Scheduler(root, {}, changed=changed, restore=False)
         self.confirmation = None
+        self.reloaded = False
         addresses = set()
         for vault, item in self.bindings.items():
             address, auth = item["address"], item["auth"]
@@ -99,6 +101,33 @@ class NativeService:
             # Для защищённого сервера ждём нового ввода секрета в этом сеансе.
             if auth == "trusted":
                 self.router.moons[vault] = self._moon(address, vault)
+
+    def refresh(self):
+        """Под блокировкой каталога проверяем, не изменило ли другое окно общие данные."""
+        router = self.router
+        bindings = read(self.path) if self.path.is_file() else {}
+        if bindings != self.bindings:
+            previous = self.bindings
+            moons = router.moons
+            fresh = NativeService(router.root, router.changed)
+            for vault, item in bindings.items():
+                if previous.get(vault) == item and vault in moons:
+                    fresh.router.moons[vault] = moons[vault]
+            fresh.router.generation = router.generation + 1
+            self.router, self.ips, self.bindings = fresh.router, fresh.ips, fresh.bindings
+            self.confirmation = None
+            self.reloaded = False
+            return
+        if router.path.is_file():
+            saved = read(router.path)
+            router.known = saved.get("known", {})
+            manual = saved.get("manual", {})
+            router.manual = dict.fromkeys(manual, "") if isinstance(manual, list) else manual
+        if router.active and router.active.store.outdated():
+            active = router.active
+            router.active = Client(router.root, active.moon, router.clock, current=active.current)
+            router.active.host(active.s["systems"], active.dirty, active.loaded)
+            self.reloaded = True
 
     def _moon(self, address, vault, **credentials):
         moon = _NativeMoon(address, vault, self.device, self.router.changed, **credentials)
@@ -231,6 +260,9 @@ class NativeService:
         router = self.router
         if not router.active and vault in router.moons:
             router.select(vault, host["active"])
+            self.reloaded = True
+        if router.active and self.reloaded:
+            self.reloaded = False
             client = router.active
             client.host(host["systems"], host["dirty"], host["loaded"])
             client.cycle("startup")

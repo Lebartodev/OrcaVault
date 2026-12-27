@@ -164,6 +164,10 @@ def local_view(root, host):
 
 def view(c, generation, host):
     state = engine_view(c, generation)
+    state["conflicts"] = {
+        pid: dict(item, mine=item.get("session") == host.get("session")) if "session" in item else item
+        for pid, item in c.conflicts.items()
+    }
     describe_profiles(state, host)
     state.update(
         devices=c.moon.devices,

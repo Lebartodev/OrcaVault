@@ -377,6 +377,28 @@ async function run(){
   console.log('RC6 OK · check before closing, busy indicator and restart instructions');
   await click('Settings','#alerts');
   await loc('select[aria-label="Versions per profile"]').waitFor();
+  await p.evaluate(()=>{
+   lang='ru';
+   model.conflicts.example={
+    before:{layer_height:"0.20",wall_loops:"3",sparse_infill_density:"15%"},
+    ours:{layer_height:"0.20",wall_loops:"5",sparse_infill_density:"20%"},
+    theirs:{layer_height:"0.16",wall_loops:"4",sparse_infill_density:"15%"},
+    result:{layer_height:"0.16",sparse_infill_density:"20%"},
+    fields:{wall_loops:{}},refs:["copy","head"]
+   };
+   resolve({pid:"example",key:"process/Standard"})
+  });
+  const submit=loc('#dialog footer .primary');
+  assert.ok(await submit.isDisabled());
+  await loc('#dialog .merge-preview select').selectOption('left');
+  assert.ok(await submit.isEnabled());
+  assert.deepEqual(await loc('#dialog tbody td:last-child b').allTextContents(),['5']);
+  await shot('10-merge-ru');
+  await click('Отмена','#dialog');
+  await p.evaluate(()=>{lang='en'; resolve({pid:"example",key:"process/Standard"})});
+  await loc('#dialog .merge-preview select').selectOption('right');
+  assert.deepEqual(await loc('#dialog tbody td:last-child b').allTextContents(),['4']);
+  await click('Cancel','#dialog');
   assert.deepEqual(errors,[]);
   console.log('T09 OK · two vaults, separate history, selection and trash. Browser',browser.version());
  }finally{

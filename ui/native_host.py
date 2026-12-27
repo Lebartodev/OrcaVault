@@ -16,6 +16,7 @@ from native_runtime import (
     storage_context,
 )
 from transport import RemoteMoon
+from working_copy import WorkingCopies
 
 INSTALLED = True
 PAGE = "__PAGE__"
@@ -55,6 +56,7 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
         return PAGE
 
     def on_load(self):
+        self.copies = WorkingCopies()
         self.worker = None
         self.observed = self.notified = self.exit_check = None
         self.language = "en"
@@ -93,18 +95,21 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
         elif self.worker.cloud_account and self.storage != orca.host.plugin.storage():
             raise ValueError(ACCOUNT_ERROR)
 
-    def _capture(self):
+    def _capture(self, saved=None):
         self._check_storage()
         startup = current_thread() is not main_thread()
         host = snapshot({}, native=True, startup=startup)
+        host["session"] = self.copies.session
         host["address"], host["mismatch"] = printer_address(host["address"])
         try:
             self.worker.start(host["accounts"])
         except PermissionError as exc:
-            if self.worker.owner:
+            if self.worker.service:
                 raise ValueError(THREAD_ERROR) from exc
             raise
         self.worker.observe(host)
+        if saved or host["loaded"].keys() - self.copies.initial.keys():
+            self.copies.observe(self.worker.root, orca.host.preset_bundle(), host, saved)
         if not startup:
             self.observed = monotonic()
             self.language = host["language"]
@@ -128,7 +133,7 @@ class VaultPage(orca.pages.PagesPluginCapabilityBase):
         if event != "Observe":
             self.exit_check = None
         try:
-            host = self._capture()
+            host = self._capture(name if event == "PresetSaved" else None)
             self.worker.submit(dict(event=(uuid4().hex, event, name, mode)), host)
         except Exception as exc:
             return self._failure(exc)

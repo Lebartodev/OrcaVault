@@ -33,6 +33,7 @@ def presets(data, kind, account="default"):
             is_user=lambda: True,
             is_from_bundle=lambda: False,
             config_value=read(path).get,
+            config_keys=read(path).keys,
         )
     collection.find_preset = entries.get
     collection.preset_names = entries.keys
@@ -123,7 +124,7 @@ class Pages:
                 raise AssertionError("Поток не остановлен")
 
 
-class NativePackage(TestCase):
+class PackageCase(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.code = bundle()
@@ -154,6 +155,8 @@ class NativePackage(TestCase):
         self.assertNotIn("error", result)
         return app
 
+
+class NativePackage(PackageCase):
     def test_pages_shows_only_usable_local_profiles_and_preserves_remote_copies(self):
         a = self.open("A")
         a.bundle.prints.find_preset("OV Child").is_compatible = False

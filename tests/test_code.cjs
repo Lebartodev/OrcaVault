@@ -135,6 +135,44 @@ const run=code=>vm.runInContext(code,ctx);
 const respond=(req,reply)=>ctx.receive({...reply,requestId:req.requestId});
 for(const language of ["ru","en"]){
  ctx.language=language;
+ run(`reset();lang=language;busy=false;info={native:true,active:"A"};model={bound:true,online:true,
+  active:"A",generation:1,vault:"one",stamp:"old",rows:[{key:"process/Standard",pid:"p"}]};
+  send("manual")`);
+ const reply=run(`({...model,stamp:"seen",conflicts:{p:{refs:["copy","head"],fields:{wall_loops:{}},
+  before:{wall_loops:"3",layer_height:"0.20"},ours:{wall_loops:"5",layer_height:"0.20"},
+  theirs:{wall_loops:"4",layer_height:"0.16"},result:{layer_height:"0.16"}}}})`);
+ respond(sent.pop(),reply);
+ assert.ok(dialog.open,"An outdated save needs a review");
+ assert.equal(dialog.find("tr").length,3);
+ const ok=dialog.find("footer")[0].find("button")[1];
+ assert.ok(ok.disabled);
+ const choice=dialog.find("select")[0];
+ choice.value="right";choice.onchange();
+ assert.ok(!ok.disabled);
+ assert.equal(sent.length,0);
+ ok.onclick();
+ const save=sent.pop();
+ assert.equal(save.action,"resolve");
+ assert.deepEqual([...save.refs],["copy","head"]);
+ assert.equal(save.choices.wall_loops,"right");
+ respond(save,{error:"Данные изменились. Обновите список"});
+ const refreshReview=sent.pop();
+ assert.equal(refreshReview.action,"manual","Refresh the server version before the next confirmation");
+ reply.conflicts.p.fields={};
+ reply.conflicts.p.ours.wall_loops="3";
+ reply.conflicts.p.result.wall_loops="4";
+ reply.conflicts.p.refs=["copy2","head"];
+ respond(refreshReview,reply);
+ assert.ok(dialog.open,"Independent changes also require confirmation");
+ assert.equal(dialog.find("select").length,0);
+ assert.ok(!dialog.find("footer")[0].find("button")[1].disabled);
+ dialog.close();
+ run('send("status")');respond(sent.pop(),reply);
+ assert.ok(!dialog.open,"A dismissed preview should not reopen on every poll");
+ console.log(language,"Review of a stale working copy OK");
+}
+for(const language of ["ru","en"]){
+ ctx.language=language;
  run('busy=false;lang=language;info={native:true,installed:true,active:"A",detected:"http://lab.local"};'+
      'model={bound:false,detected:info.detected};settings=null');
  assert.equal(run("t('restart')"),ctx.messages[language].native_restart);
