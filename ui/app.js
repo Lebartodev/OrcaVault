@@ -955,7 +955,7 @@ function nativeConnection(){
  submit.dataset.connect='';update();
  card.append(small(t(detected?'host':'manual')+' · '+info.active),
   box('wrap',label('address',addr),label('auth',auth),field),issue,box('wrap',submit,hint));
- if(model.bound&&/\.local(:\d+)?\/?$/i.test(model.address))card.append(small(t('slowLocal')));
+ if(model.resolvedIp)card.append(kv('resolvedIp',model.resolvedIp));
  if(detected){
   const restore=btn('useProfileAddress','machine',()=>{
    addr.value=detected;addr.oninput();addr.focus()

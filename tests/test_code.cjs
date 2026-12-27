@@ -203,6 +203,11 @@ assert.equal(run("nativeConnection()").find("input")[0].value,override.address);
 run("settings=null;model.address='http://192.0.2.1:7125'");
 assert.equal(run("nativeConnection()").find("input")[0].value,override.address);
 console.log("Manual Moonraker override, retry and saved endpoint OK");
+run('settings=null;model={bound:true,address:info.detected,resolvedIp:"192.0.2.10"}');
+const resolved=run("nativeConnection()");
+assert.equal(resolved.find("input")[0].value,"http://lab.local");
+assert.ok(resolved.find("b").some(b=>b.children[0]==="192.0.2.10"));
+console.log("Verified IP leaves the hostname in the address field OK");
 
 const main=new Element("main"),elements={main,popup,dialog,feedback};
 ctx.document.getElementById=id=>elements[id]??=new Element(id);

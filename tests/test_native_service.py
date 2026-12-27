@@ -1,12 +1,13 @@
 """Штатное подключение в фоновом исполнителе с локальным Moonraker."""
 
 import json
+import socket
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from files import profile_path, read, write
@@ -53,6 +54,145 @@ class NativeConnection(TestCase):
 
     def connect(self, **fields):
         return self.call("connect", **({"mode": "orca", "address": self.host["address"]} | fields))
+
+    def named_printer(self):
+        """Подменяем только адреса. Все запросы проходят обычный HTTP на loopback."""
+        self.host["address"] = "http://lab.local:7125"
+        self.ip = "192.0.2.10"
+        self.peers = {self.ip: self.server}
+        self.dials = []
+        connect = socket.create_connection
+
+        def dial(address, *args, **kwargs):
+            name, port = address
+            self.assertEqual(port, 7125)
+            self.dials.append(name)
+            ip = self.ip if name == "lab.local" else name
+            server = self.peers.get(ip)
+            if not server:
+                raise ConnectionRefusedError()
+            sock = Mock(wraps=connect(("127.0.0.1", server.server_port), *args, **kwargs))
+            sock.getpeername.return_value = (ip, port)
+            return sock
+
+        self.enterContext(patch("socket.create_connection", dial))
+
+    def test_remember_verified_ip_across_checks_reconnect_and_restart(self):
+        self.named_printer()
+        state = self.connect()
+        self.assertEqual(state.get("resolvedIp"), self.ip)
+        for request in (lambda: self.call("manual"), self.connect, self.start, self.call):
+            state = request()
+            if state is not None:
+                self.assertTrue(state["online"])
+                self.assertEqual(state["address"], "http://lab.local:7125")
+        self.assertEqual(self.dials.count("lab.local"), 1)
+        self.assertIn(self.ip, self.dials)
+
+    def test_ip_change_retries_resolution_and_rejects_another_vault(self):
+        self.named_printer()
+        self.connect()
+        old = self.ip
+        self.peers.pop(old)
+        self.ip = "192.0.2.11"
+        self.peers[self.ip] = self.server
+        self.dials.clear()
+        state = self.call("manual")
+        self.assertTrue(state["online"])
+        self.assertEqual(self.dials[:2], [old, "lab.local"])
+        self.assertEqual(state["resolvedIp"], self.ip)
+        _, foreign, _ = self.endpoint()
+        self.peers[self.ip] = foreign
+        self.service.router.active.moon.sent_at = 0
+        self.dials.clear()
+        state = self.call("manual")
+        self.assertFalse(state["online"])
+        self.assertFalse(state.get("resolvedIp"))
+        self.assertEqual(self.dials, [self.ip, "lab.local"])
+        self.assertFalse(foreign.posts or foreign.inventories)
+        self.start()
+        self.ip = old
+        self.peers[old] = self.server
+        self.dials.clear()
+        self.assertTrue(self.call()["online"])
+        self.assertEqual(self.dials[0], "lab.local")
+
+    def test_reassigned_ip_recovers_without_sending_profiles_to_the_old_peer(self):
+        self.named_printer()
+        self.connect()
+        _, foreign, _ = self.endpoint()
+        self.peers[self.ip] = foreign
+        self.ip = "192.0.2.12"
+        self.peers[self.ip] = self.server
+        self.start()
+        state = self.call()
+        self.assertTrue(state["online"])
+        self.assertEqual(state["resolvedIp"], self.ip)
+        self.assertFalse(foreign.posts or foreign.inventories)
+        self.assertEqual(self.dials.count("lab.local"), 2)
+
+    def test_bad_cache_or_another_address_always_resolves_the_original_name(self):
+        self.named_printer()
+        self.connect()
+        cache = self.root / "addresses.json"
+        for value in (
+            "not json",
+            "[]",
+            json.dumps({self.vault: dict(address="http://wrong.local", ip=self.ip)}),
+            json.dumps({self.vault: dict(address=self.host["address"], ip="different.local")}),
+        ):
+            cache.write_text(value, encoding="utf-8")
+            self.start()
+            self.dials.clear()
+            self.assertTrue(self.call()["online"])
+            self.assertEqual(self.dials[0], "lab.local")
+
+    def test_permission_denial_does_not_trigger_a_dns_retry(self):
+        self.named_printer()
+        self.connect()
+        self.dials.clear()
+        with patch("socket.create_connection", side_effect=PermissionError()) as dial:
+            result = self.call("manual")
+            self.assertIn("networkPermission", result["errors"].values())
+            self.assertEqual(dial.call_count, 1)
+        self.assertTrue(self.call("manual")["online"])
+        self.assertNotIn("lab.local", self.dials)
+
+    def test_no_blind_retry_if_post_reply_is_lost(self):
+        self.named_printer()
+        self.connect()
+        moon = self.service.router.active.moon
+        self.dials.clear()
+        self.server.lose_reply = True
+        key = "device_" + uuid4().hex
+        with self.service._session(self.vault), self.assertRaises(Offline):
+            moon.put(key, {"name": "stand", "at": 1})
+        self.assertEqual(self.server.posts.count(key), 1)
+        self.assertNotIn("lab.local", self.dials)
+        self.assertIsNone(moon.verified_ip)
+        self.assertTrue(self.call("manual")["online"])
+        self.assertEqual(self.dials.count("lab.local"), 1)
+
+    def test_keep_host_header_and_tls_name_on_cached_connections(self):
+        self.named_printer()
+        seen = []
+
+        def capture(handler):
+            seen.append(handler.headers["Host"])
+            Handler.handle_item(handler)
+
+        with patch.object(Handler, "do_GET", capture):
+            self.connect()
+            self.call("manual")
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {"lab.local:7125"})
+        moon = RemoteMoon("https://lab.local:7125", self.vault)
+        moon.verified_ip = self.ip
+        with moon.session(), closing(moon._new_connection()) as conn:
+            with patch.object(conn._context, "wrap_socket", side_effect=lambda sock, **kw: sock) as wrap:
+                conn.connect()
+                self.assertEqual(wrap.call_args.kwargs["server_hostname"], "lab.local")
+                self.assertEqual(self.dials[-1], self.ip)
 
     def test_connect_downloads_existing_inventory_once_and_reports_its_size(self):
         state = self.connect()

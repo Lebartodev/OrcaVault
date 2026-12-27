@@ -2,10 +2,12 @@
 
 import json
 import re
+import socket
 import sqlite3
 import zlib
 from contextlib import closing, contextmanager, nullcontext
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from ipaddress import ip_address
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
@@ -101,6 +103,10 @@ class Moon:
             )
         )
 
+    def _new_connection(self):
+        connection = HTTPSConnection if self.secure else HTTPConnection
+        return connection(self.host, self.port, timeout=5)
+
     def _exchange(self, method, key=None, value=None):
         require(method in ("GET", "POST", "DELETE") and (method == "GET" or key), "Неизвестная команда")
         params = dict(namespace=self.namespace)
@@ -112,8 +118,7 @@ class Moon:
             body = json.dumps(dict(params, value=value), ensure_ascii=False, allow_nan=False).encode()
         else:
             path += "?" + urlencode(params)
-        connection = HTTPSConnection if self.secure else HTTPConnection
-        conn = self._connection or connection(self.host, self.port, timeout=5)
+        conn = self._connection or self._new_connection()
         self._connection = None
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if method == "GET" and key is None:
@@ -185,18 +190,43 @@ class RemoteMoon(Moon):
     namespace = "orcavault"
     can_compact = False
     supports_limit = False
+    verified_ip = None
+    _probe = False
+
+    def _disconnect(self):
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
+
+    def _new_connection(self):
+        conn = super()._new_connection()
+        if self._reuse and self.named:
+            # Меняем только TCP-адрес этого соединения. Host, SNI и проверка сертификата идут по имени.
+            conn._create_connection = self._dial
+        return conn
+
+    def _dial(self, address, timeout, source_address):
+        host, port = address
+        sock = socket.create_connection((self._peer or host, port), timeout, source_address)
+        try:
+            peer = sock.getpeername()
+            self._peer = peer[0] if len(peer) == 2 or not peer[3] else f"{peer[0]}%{peer[3]}"
+        except OSError:
+            sock.close()
+            raise
+        return sock
 
     @contextmanager
     def session(self):
-        """Одно соединение на операцию. Между операциями заново разрешаем имя принтера."""
+        """Для известной базы проверяем UUID до чтения профилей по сохранённому IP."""
         self._reuse = True
+        self._peer = self.verified_ip
+        self._probe = self.named and self.vault is not None
         try:
             yield
         finally:
-            self._reuse = False
-            if self._connection is not None:
-                self._connection.close()
-                self._connection = None
+            self._reuse = self._probe = False
+            self._disconnect()
 
     def __init__(self, address, vault=None, *, auth="trusted", secret=None, writable=False):
         require(
@@ -219,6 +249,11 @@ class RemoteMoon(Moon):
         )
         self.secure = url.scheme == "https"
         self.host = host
+        try:
+            ip_address(host)
+            self.named = False
+        except ValueError:
+            self.named = True
         self.port = port or (443 if self.secure else 80)
         self.address = url.scheme + "://" + url.netloc.lower()
         self.vault = uid(vault) if vault is not None else None
@@ -248,6 +283,25 @@ class RemoteMoon(Moon):
         return True
 
     def identify(self):
+        cached = self._probe and self.verified_ip
+        try:
+            found = self._read_identity()
+        except (Offline, ValueError) as exc:
+            if isinstance(exc.__cause__, PermissionError):
+                raise
+            self.verified_ip = None
+            if not cached:
+                raise
+            # Ровно одна повторная проверка по исходному имени. POST здесь никогда не повторяется.
+            self._disconnect()
+            self._peer = None
+            found = self._read_identity()
+        self._probe = False
+        if self._reuse and self.named:
+            self.verified_ip = self._peer
+        return found
+
+    def _read_identity(self):
         meta = self._exchange("GET", "meta")
         require(
             isinstance(meta, dict) and meta.get("schema") == 2 and set(meta) == {"schema", "vault"},
@@ -303,5 +357,6 @@ class RemoteMoon(Moon):
                 and re.fullmatch(r"(?:[a-f0-9]{32}|device_[a-f0-9]{32})", key),
                 "Запись в это хранилище запрещена",
             )
+        if method != "GET" or self._probe:
             self.identify()
         return self._exchange(method, key, value)

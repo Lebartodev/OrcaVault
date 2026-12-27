@@ -1,7 +1,8 @@
 """Подключение и синхронизация в одном фоновом исполнителе, без объектов Host."""
 
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from ipaddress import ip_address
 
 from files import checked, read, write
 from presenter import ConnectedMoon, execute
@@ -33,9 +34,10 @@ class _NativeMoon(ConnectedMoon):
             return super()._exchange(method, key, value)
         except Offline as exc:
             if not isinstance(exc.__cause__, PermissionError):
+                self.verified_ip = None
                 raise
             self.permission_pending = True
-            raise ValueError("networkPermission") from None
+            raise ValueError("networkPermission") from exc.__cause__
 
     def fetch_inventory(self):
         # Снимок действует только для первой сверки внутри того же вызова connect.
@@ -66,9 +68,22 @@ class NativeService:
         self.device = uid(read(root / "installation.json")["device"])
         self.path = checked(root / "bindings.json")
         self.bindings = read(self.path) if self.path.is_file() else {}
+        require(isinstance(self.bindings, dict), NATIVE_BINDING)
+        self.ip_path = root / "addresses.json"
+        self.ips = {}
+        try:
+            saved = read(self.ip_path, max_bytes=65536)
+            for vault, binding in self.bindings.items():
+                item = saved.get(vault) if isinstance(saved, dict) else None
+                if isinstance(item, dict) and item.get("address") == binding["address"]:
+                    ip = ip_address(item["ip"])
+                    if str(ip) == item["ip"] and not ip.is_unspecified and not ip.is_multicast:
+                        self.ips[vault] = dict(address=item["address"], ip=str(ip))
+        except (OSError, KeyError, TypeError, ValueError, RecursionError):
+            # Необязательный кеш не должен мешать обычному подключению по имени.
+            self.ips.clear()
         self.router = Scheduler(root, {}, changed=changed, restore=False)
         self.confirmation = None
-        require(isinstance(self.bindings, dict), NATIVE_BINDING)
         addresses = set()
         for vault, item in self.bindings.items():
             address, auth = item["address"], item["auth"]
@@ -83,7 +98,39 @@ class NativeService:
             uid(vault)
             # Для защищённого сервера ждём нового ввода секрета в этом сеансе.
             if auth == "trusted":
-                self.router.moons[vault] = _NativeMoon(address, vault, self.device, changed)
+                self.router.moons[vault] = self._moon(address, vault)
+
+    def _moon(self, address, vault, **credentials):
+        moon = _NativeMoon(address, vault, self.device, self.router.changed, **credentials)
+        item = self.ips.get(vault)
+        if moon.named and item and item["address"] == address:
+            moon.verified_ip = item["ip"]
+        return moon
+
+    def _remember(self, moon):
+        vault = moon.vault
+        if not vault or self.bindings.get(vault, {}).get("address") != moon.address:
+            return
+        cached = self.ips.get(vault)
+        if moon.verified_ip:
+            self.ips[vault] = dict(address=moon.address, ip=moon.verified_ip)
+        else:
+            self.ips.pop(vault, None)
+        if self.ips.get(vault) == cached:
+            return
+        try:
+            write(self.ip_path, self.ips, max_bytes=65536)
+        except (OSError, ValueError):
+            pass  # В памяти адрес по-прежнему действителен.
+
+    @contextmanager
+    def _connection(self, moon):
+        try:
+            with moon.session():
+                yield
+        finally:
+            if self.router.moons.get(moon.vault) is moon:
+                self._remember(moon)
 
     def _route(self, host):
         """Привязку восстанавливает только подтверждённая пара принтер — адрес."""
@@ -140,10 +187,8 @@ class NativeService:
             )
             moon = previous[2]
         else:
-            moon = _NativeMoon(
-                address, pinned, self.device, router.changed, auth=auth, secret=req.get("secret") or None
-            )
-        with moon.session():
+            moon = self._moon(address, pinned, auth=auth, secret=req.get("secret") or None)
+        with self._connection(moon):
             if req.get("create"):
                 vault = moon.initialize(confirmed=True)
                 moon.put_limit(25, cleanup=True)
@@ -180,7 +225,7 @@ class NativeService:
 
     def _session(self, vault):
         moon = self.router.moons.get(vault)
-        return moon.session() if moon else nullcontext()
+        return self._connection(moon) if moon else nullcontext()
 
     def _resume(self, host, vault):
         router = self.router
@@ -207,11 +252,13 @@ class NativeService:
                 slot = vault if host["address"] and self.router.active else None
                 result = execute(self.router, req, dict(host, slot=slot))
         binding = self.bindings.get(vault, {})
+        moon = self.router.moons.get(vault)
         result.update(
             detected="" if host.get("mismatch") else host["address"],
             mismatch=bool(host.get("mismatch")),
             auth=binding.get("auth", "trusted"),
             address=binding.get("address", ""),
+            resolvedIp=moon.verified_ip if moon and result.get("online") else None,
         )
         return result
 

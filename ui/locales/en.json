@@ -165,7 +165,7 @@
   "toDetach": "Move to trash",
   "needsParent": "A selected profile still needs this base profile. Keep it enabled.",
   "selectOffer": "Select",
-  "slowLocal": "If connecting takes a long time, enter the printer IP address instead of its .local name.",
+  "resolvedIp": "Printer IP address",
   "selected": "Selected",
   "scope": "In current filter",
   "visible": "Showing",
