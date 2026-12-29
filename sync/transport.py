@@ -1,5 +1,8 @@
 """Moonraker Database Item. Фиксированный API без прокси, cookies и перенаправлений."""
 
+# Загружаем кодек вместе с плагином. Иначе при первом getaddrinfo в рабочем потоке
+# запись кэша idna и stringprep вызывает в Orca два запроса доступа к файлу без пути.
+import encodings.idna  # noqa: F401
 import json
 import re
 import socket

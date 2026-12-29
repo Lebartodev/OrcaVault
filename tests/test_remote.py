@@ -1,6 +1,8 @@
 """Проверка внешнего транспорта на раздельных loopback БД."""
 
 import gzip
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -27,6 +29,34 @@ class Remote(TestCase):
 
     def endpoint(self, vault):
         return self.enterContext(stand(self.home, vault, namespace="orcavault"))[1]
+
+    def test_first_hostname_connection_does_not_open_unnamed_files(self):
+        # У новой версии Orca пустой кэш Python. Следим за первой сверкой после загрузки модулей.
+        probe = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from transport import RemoteMoon
+
+def audit(event, args):
+    if event == "open" and isinstance(args[0], int):
+        print(args[1])
+
+sys.addaudithook(audit)
+moon = RemoteMoon("http://localhost:" + sys.argv[2], sys.argv[3])
+moon.verified_ip = "127.0.0.1"
+with moon.session():
+    assert moon.identify() == sys.argv[3]
+"""
+        result = subprocess.run(
+            [
+                sys.executable, "-I", "-S", "-X", f"pycache_prefix={self.home}", "-c", probe,
+                Path(__file__).resolve().parents[1] / "sync", str(self.server.server_port), self.vault,
+            ],
+            capture_output=True,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"")
 
     def test_negotiated_compression_accounts_for_decoded_size(self):
         moon = RemoteMoon(self.address, self.vault, writable=True)
