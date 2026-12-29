@@ -39,7 +39,7 @@ def renamed(kind, data, name):
 
 def protected_parent(job, protected):
     name = job["src"]
-    return name.casefold() in protected or (job["folder"] and name.split("/")[0] in protected)
+    return name.casefold() in protected or name.split("/")[0] in protected
 
 
 def dependencies(entries, systems):
@@ -155,7 +155,7 @@ class Client:
             if name in local and choices.get(name) != "remote":
                 continue
             try:
-                entries[name] = dict(payload=h.effective(row), base_dir=row["folder"])
+                entries[name] = dict(payload=h.effective(row))
             except ValueError:
                 continue
         return entries
@@ -204,8 +204,6 @@ class Client:
                 )
             if k in ids:
                 continue
-            if graph[k]:
-                require(entries[graph[k][0]]["base_dir"], "Проверьте родителя и папку base")
             pid, link = self._new_link(h, k, local.get(k), choices.get(k), graph[k])
             require(pid not in planned, "Конфликт имён или UUID")
             planned[pid] = link
@@ -218,6 +216,13 @@ class Client:
             self.clear_offer(link["key"])
             self.log("Включён обмен", link["key"])
         self.commit("outbox_commit" if detach else None)
+
+    def _parent_id(self, name, local, ids):
+        # Родитель может лежать и рядом с потомком. Проверяем его привязку и исходный каталог.
+        pid = ids.get(name)
+        if not pid or name not in local or name in self.errors:
+            return None
+        return pid if local[name]["base_dir"] == self.links[pid]["folder"] else None
 
     def _capture_one(self, k, parent, local, ids, latest):
         pid = ids[k]
@@ -233,7 +238,8 @@ class Client:
         before = latest["saved"] if latest and latest["saved"] else link["content"]
         if same(before, disk["payload"]):
             return
-        if parent and (parent not in ids or parent in self.errors or not local[parent]["base_dir"]):
+        dep = self._parent_id(parent, local, ids) if parent else None
+        if parent and not dep:
             self.issue(k, "Нужен проверенный родитель")
             return
         if latest and not latest["saved"]:
@@ -241,7 +247,6 @@ class Client:
             return
         self.pending.pop(pid, None)
         old = latest["row"] if latest else link["base"]
-        dep = ids[parent] if parent else None
         row = revision(
             self.vault,
             pid,
@@ -297,9 +302,8 @@ class Client:
             parent = payload.get("inherits", "")
             dep = None
             if not system_parent(kind, parent, self.s["systems"]):
-                base = key(kind, parent)
-                dep = ids.get(base)
-                if not dep or not local.get(base, {}).get("base_dir") or base in self.errors:
+                dep = self._parent_id(key(kind, parent), local, ids)
+                if not dep:
                     self.issue(k, "Нужен проверенный родитель")
                     continue
             old = latest["row"] if latest else link["base"]

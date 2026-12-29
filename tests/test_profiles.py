@@ -11,6 +11,7 @@ from files import profile_path, read, scan, write
 from presets import SYSTEM, key, public, validate
 
 from .fixtures import fixture
+from .test_engine import F as ABS
 from .test_engine import Stand, loaded
 
 M = "machine/Ворон 2.4 (0.4) @ Workshop"
@@ -122,6 +123,27 @@ assert read(Path(sys.argv[2])) == {"value": 42}
 
 
 class Extended(Stand):
+    def test_enrolling_a_child_includes_an_unlinked_regular_parent(self):
+        child = "filament/OV ASA"
+        make(self.a, child, inherits="OV ABS", filament_type=["ASA"])
+        self.seed([child])
+        for client in (self.a, self.b):
+            self.assertEqual(set(client.by_key()), {ABS, child})
+            row = client.h.latest(client.by_key()[child])
+            self.assertEqual(row["dep"], client.by_key()[ABS])
+            self.assertEqual(client.h.effective(row)["inherits"], "OV ABS")
+
+    def test_unreadable_local_child_protects_a_regular_parent_on_drop(self):
+        self.seed([ABS])
+        profile_path(self.b.root, "filament/Unknown", False).write_text("{", encoding="utf-8")
+        profile_path(self.a.root, ABS, False).unlink()
+        self.sync(self.a)
+        self.a.decide_remove([self.a.by_key()[ABS]], "drop", True)
+        self.sync(self.a)
+        self.sync(self.b, closed=True)
+        self.assertIn(ABS, loaded(self.b.root))
+        self.assertIn(ABS, self.b.errors)
+
     def test_retained_child_preserves_entire_parent_chain_on_drop(self):
         self.check_retained_child()
 

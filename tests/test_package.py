@@ -157,6 +157,43 @@ class PackageCase(TestCase):
 
 
 class NativePackage(PackageCase):
+    def test_sync_and_edit_filament_inheriting_from_a_linked_regular_profile(self):
+        key = "filament/OV ASA"
+        parent = "filament/OV ABS"
+        write(profile_path(self.home / "A", parent, False), fixture("filament", "OV ABS", inherits=""))
+        child = fixture("filament", "OV ASA", inherits="OV ABS", filament_type=["ASA"])
+        write(profile_path(self.home / "A", key, False), child)
+        a = self.enroll("A")
+        selected = a.call("selection", keys=[key], detach={})
+        self.assertNotIn("error", selected)
+        rows = {r["key"]: r for r in selected["rows"]}
+        self.assertTrue(rows[parent]["locked"])
+        self.assertEqual(rows[parent]["version"], 1)
+        self.assertEqual(rows[key]["remote"], child)
+        self.assertEqual(rows[key]["state"], "same")
+
+        b = self.open("B")
+        b.call("connect", mode="orca")
+        self.assertEqual(b.call("selection", keys=[key], detach={})["pending"], 2)
+        self.assertTrue(b.call("manual")["exitChecked"])
+        b.close()
+        for k in (parent, key):
+            self.assertEqual(read(profile_path(self.home / "B", k, False)), rows[k]["local"])
+            self.assertFalse(profile_path(self.home / "B", k, True).exists())
+
+        b = self.open("B")
+        self.assertEqual(b.call("status")["pending"], 0)
+        preset = b.bundle.filaments.find_preset("OV ASA")
+        updated = dict(child, nozzle_temperature=["265"])
+        write(Path(preset.file), updated)
+        preset.config_keys, preset.config_value = updated.keys, updated.get
+        b.page.on_lifecycle_event(b.saved, SimpleNamespace(name="OV ASA", msg="overwrite"))
+        self.assertFalse(b.call("manual")["errors"])
+        received = a.call("manual")
+        self.assertEqual(received["pending"], 1)
+        a.close()
+        self.assertEqual(read(profile_path(self.home / "A", key, False)), updated)
+
     def test_pages_shows_only_usable_local_profiles_and_preserves_remote_copies(self):
         a = self.open("A")
         a.bundle.prints.find_preset("OV Child").is_compatible = False

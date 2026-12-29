@@ -213,7 +213,7 @@ class RemoteHistory(Stand):
         self.sync(self.a)
         self.assertNotIn(op, self.server.posts)
         self.assertFalse(self.a.queue)
-        self.assertEqual(self.a.errors["process/Child"], "Проверьте родителя и папку base")
+        self.assertEqual(self.a.errors["process/Child"], "Нужен проверенный родитель")
 
     def test_limit_has_its_own_checked_write(self):
         for bad in (False, True, 10.0, "25", None, 1, -1):

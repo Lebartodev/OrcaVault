@@ -303,8 +303,8 @@ class History:
     def _parent(self, row):
         parent = self.latest(row["dep"])
         require(
-            parent and parent["payload"] and parent["kind"] == row["kind"] and parent["folder"],
-            "Проверьте родителя и папку base",
+            parent and parent["payload"] and parent["kind"] == row["kind"],
+            "Нужен проверенный родитель",
         )
         return parent
 
