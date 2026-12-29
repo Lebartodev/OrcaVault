@@ -25,6 +25,11 @@ async function run(){
     return JSON.parse((await lines.next()).value)
   });
   await p.evaluate(()=>{
+   // Как у WebPanel в Windows, перед HTML плагина в истории есть пустая страница.
+   window.chrome??={};
+   window.chrome.webview={};
+   history.pushState({bootstrap:true},'');
+   history.pushState(null,'');
    let cb;
    window.orca={onMessage(fn){cb=fn},async postMessage(req){
     if(req.action==='poll')return;
@@ -95,6 +100,16 @@ async function run(){
   assert.equal(await loc('#main select').nth(1).inputValue(),'');
   assert.equal(await loc('option[value="unverified"]').count(),0);
   assert.equal(await printer.innerText(),'Есть');
+  await nav('Журнал');
+  for(let i=0;i<2;i++){
+   await loc('#head [data-sync]').click();
+   await idle()
+  }
+  const journal=loc('#main tbody tr');
+  assert.match(await journal.first().innerText(),/Синхронизация без изменений × 2/);
+  assert.match(await journal.nth(1).innerText(),/Связь восстановлена/);
+  assert.match(await journal.nth(2).innerText(),/Ошибка/);
+  await shot('10-journal-ru');
   await nav('История');
   assert.ok(await loc('#main tbody tr').count()>0);
   console.log('Offline startup, cached history and reconnect OK');
@@ -369,7 +384,22 @@ async function run(){
   assert.match(await loc('#alerts').innerText(),/80%/);
   assert.equal(await loc('#main [role=alert]').count(),0);
   await shot('08-budget');
+  // Задерживаем ответ Pages, чтобы нажать кнопку во время фонового опроса.
+  await p.evaluate(()=>{
+   const post=orca.postMessage;
+   orca.postMessage=req=>{
+    if(req.action!=='status')return post(req);
+    orca.postMessage=post;
+    window.finishPoll=()=>post(req)
+   };
+   send('status')
+  });
+  assert.ok(await loc('#head [data-sync]').isEnabled());
+  assert.ok(await loc('#syncStatus [data-sync]').isEnabled());
   await click('Check before closing','#syncStatus');
+  await p.evaluate(()=>window.finishPoll());
+  await loc('#syncStatus .exchanging').waitFor();
+  assert.ok(await loc('#head [data-sync]').isDisabled());
   assert.match(await loc('#syncStatus').innerText(),/Sync in progress/);
   await shot('09-check-complete');
   assert.match(await loc('#syncStatus').innerText(),/Check complete/);
@@ -393,6 +423,16 @@ async function run(){
   await loc('#dialog .merge-preview select').selectOption('left');
   assert.ok(await submit.isEnabled());
   assert.deepEqual(await loc('#dialog tbody td:last-child b').allTextContents(),['5']);
+  const entries=await p.evaluate(()=>history.length);
+  assert.equal(await p.evaluate(()=>history.state?.orcavault),'active');
+  for(let i=0;i<3;i++){
+   await p.goBack();
+   await p.waitForFunction(()=>history.state?.bootstrap||history.state?.orcavault==='active');
+   assert.ok(!await p.evaluate(()=>history.state?.bootstrap),"Back reached the blank bootstrap page");
+   assert.equal(await p.evaluate(()=>history.length),entries);
+   assert.equal(await loc('#dialog .merge-preview select').inputValue(),'left');
+   assert.ok(await submit.isEnabled());
+  }
   await shot('10-merge-ru');
   await click('Отмена','#dialog');
   await p.evaluate(()=>{lang='en'; resolve({pid:"example",key:"process/Standard"})});

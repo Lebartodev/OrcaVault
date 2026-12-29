@@ -104,6 +104,38 @@ class Stand(unittest.TestCase):
 
 
 class Acceptance(Stand):
+    def test_idle_checks_group_until_a_change_or_failure(self):
+        self.seed([F])
+        a = self.a
+        before = a.store.recent()
+        for reason in ("timer", "manual", "timer"):
+            self.now += 60
+            self.sync(a, reason=reason)
+        quiet = "Синхронизация без изменений"
+        self.assertEqual(a.store.recent(), [(self.now, quiet, "3", 0), *before])
+
+        edit(a, F, nozzle_temperature=["255"])
+        self.sync(a, reason="timer")
+        self.assertEqual(a.store.recent()[0][1:3], ("Записано · save", F))
+        self.sync(a)
+        self.server.offline = True
+        for _ in range(2):
+            self.assertFalse(a.cycle("reconnect"))
+        self.server.offline = False
+        self.sync(a, reason="reconnect")
+        self.sync(a, reason="timer")
+        rows = a.store.recent()
+        self.assertEqual([r[2] for r in rows if r[1] == quiet], ["1", "1", "3"])
+        self.assertEqual(rows[1][1], "Связь восстановлена")
+        self.assertEqual([r[2:] for r in rows[2:4]], [("HTTP", 1)] * 2)
+
+    def test_new_remote_profile_interrupts_idle_checks(self):
+        self.sync(self.b)
+        self.a.enroll([F])
+        self.sync(self.a)
+        self.sync(self.b, reason="timer")
+        self.assertEqual(self.b.store.recent()[0][1], "Обновлён список профилей")
+
     def test_T02_save_timer_and_no_echo(self):
         self.seed()
         a, b = self.a, self.b

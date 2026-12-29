@@ -30,6 +30,29 @@ const ctx=vm.createContext({
  orca:{onMessage(){},postMessage:msg=>sent.push(msg)}
 });
 vm.runInContext(read("app.js"),ctx);
+// Кнопки навигации мыши и клавиатуры не должны покидать страницу Pages.
+{
+ const listeners={};
+ const win={chrome:{webview:{}},location:{href:"about:blank"},history:{length:1},
+  addEventListener(type,fn){(listeners[type]??=[]).push(fn)}};
+ vm.runInNewContext(read("app.js"),{window:win,document:ctx.document,messages:ctx.messages});
+ const blocked=(type,data)=>{
+  const event={...data,type,preventDefault(){this.defaultPrevented=true}};
+  for(const handle of listeners[type]||[])handle(event);
+  return !!event.defaultPrevented
+ };
+ for(const type of ["mousedown","mouseup","auxclick"]){
+  for(const button of [0,1,2,3,4])assert.equal(blocked(type,{button}),button>=3,type+" "+button)
+ }
+ for(const key of ["ArrowLeft","ArrowRight"]){
+  assert.equal(blocked("keydown",{key}),false);
+  assert.equal(blocked("keydown",{key,altKey:true}),true);
+  assert.equal(blocked("keydown",{key,altKey:true,ctrlKey:true}),false)
+ }
+ for(const key of ["BrowserBack","BrowserForward"])assert.ok(blocked("keydown",{key}));
+ for(const key of ["Escape","Backspace","Enter"])assert.equal(blocked("keydown",{key}),false);
+ console.log("WebView navigation buttons and regular editing keys OK");
+}
 for(const language of ["ru","en"]){
  const sample="; synthetic\n</pre><img src=x>";
  ctx.sample=sample;
@@ -346,6 +369,33 @@ run('model.conflicts={};model.reviews={p:{}}');
 assert.equal(run('canRestore({pid:"p",payload:{}})'),false);
 console.log("Restored limit, hidden tab observation and review guard OK");
 
+// После восстановления связи ошибка остаётся отдельной строкой без устаревшей кнопки повтора.
+for(const language of ["ru","en"]){
+ ctx.language=language;
+ const labels=ctx.messages[language];
+ run(`lang=language;model={errors:{},log:[
+  [9,"Синхронизация без изменений","2",0],
+  [7,"Связь восстановлена","",1],
+  [6,"Ошибка · Нет связи с Moonraker","HTTP",1],
+  [5,"Синхронизация без изменений","3",0],
+  [2,"Проверка · timer","",0],[1,"Проверка · timer","",0]
+ ]}`);
+ const table=new Element("main");
+ ctx.logView(table);
+ const rows=table.find("tbody")[0].find("tr");
+ const text=row=>row.find().flatMap(n=>n.children).filter(s=>typeof s==="string").join(" ");
+ assert.equal(rows.length,5);
+ assert.ok(text(rows[0]).includes(labels["Синхронизация без изменений"]+" × 2"));
+ assert.ok(text(rows[1]).includes(labels.ok));
+ assert.ok(text(rows[2]).includes(labels.error));
+ assert.ok(!text(rows[2]).includes("HTTP"));
+ assert.ok(text(rows[2]).includes(labels["Нет связи с Moonraker"]));
+ assert.equal(rows[2].find("button").length,0);
+ assert.ok(text(rows[3]).includes("× 3"));
+ assert.ok(text(rows[4]).includes(labels.timer+" × 2"));
+ console.log(language,"Grouped checks and historical errors OK");
+}
+
 // Пока сервер не ответил в этом сеансе, ноль записей и пустая история не подтверждены.
 for(const language of ["ru","en"]){
  ctx.language=language;
@@ -461,6 +511,29 @@ for(const language of ["ru","en"]){
  const state=run('model');
  const status=()=>elements.syncStatus?.find().flatMap(n=>n.children).filter(s=>typeof s==="string").join(" ")||"";
  assert.ok(status().includes(labels.checkExit),"Offer a check before the user closes Orca");
+ const sync=elements.head.find("button").find(b=>"sync" in b.dataset);
+ const timers=[],tasks=[];
+ ctx.document.querySelectorAll=selector=>selector==="[data-sync]"?[sync]:[];
+ ctx.queueMicrotask=fn=>tasks.push(fn);
+ ctx.setTimeout=(fn,ms)=>{if(ms<2000)timers.push(fn)};
+ run('send("status")');
+ const background=sent.pop();
+ assert.equal(sync.disabled,false,"Status polling must leave the sync button enabled");
+ assert.equal(run("syncButton().disabled"),false,"Rebuilding the header during a poll must stay interactive");
+ for(const fn of timers)fn();
+ assert.ok(!status().includes(labels.syncRunning),"A slow status reply is not a manual sync");
+ sync.onclick();
+ assert.equal(sent.length,0);
+ respond(background,state);
+ assert.equal(tasks.length,1);
+ tasks.pop()();
+ const manual=sent.pop();
+ assert.equal(manual.action,"manual");
+ assert.equal(sync.disabled,true);
+ respond(manual,state);
+ assert.equal(sync.disabled,false);
+ ctx.document.querySelectorAll=()=>[];
+ ctx.setTimeout=()=>{};
  const check=elements.syncStatus.find("button").find(b=>b.find("span").some(s=>s.children.includes(labels.checkExit)));
  check.onclick();
  const req=sent.pop();

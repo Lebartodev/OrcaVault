@@ -43,8 +43,9 @@ const box=(cls,...args)=>el('div',cls,...args),txt=(v,cls='')=>el('span',cls,v),
 const nameOf=k=>k?.split('/').slice(1).join('/')||'—',kindOf=k=>k.split('/')[0];
 let lang='en',pref={lang:'auto',theme:'auto'},info={},model={bound:false},section='overview';
 let busy=false,request='',poll,timeout,toastTimer,focusBack;
+const actionBusy=()=>busy&&request!=='status';
 let pf,hf,opened,draft,collapsed,chosen,detail,settings,reviewed;
-let syncing=false,slowTimer,exitTimer,exitStamp;
+let syncing=false,exitTimer,exitStamp;
 function reset(){
  reviewed=new Set();
  exitStamp=null;syncing=false;
@@ -142,20 +143,15 @@ function syncStatus(){
  const reason=!model.online?'restartOffline':model.dirty?'dirty':checked?'exitChecked':'restartNeeded';
  const details=btn('profiles','right',()=>filtered('pending'),'flat');
  const check=!checked&&!model.dirty&&btn('checkExit','sync',()=>send('manual'),'primary');
- if(check){check.dataset.sync='';check.disabled=busy}
+ if(check){check.dataset.sync='';check.disabled=actionBusy()}
  bar.append(box('notice'+(checked?' verified':''),icon(checked?'check':'clock'),
   box('flex',el('strong','',t('pending')+' · '+model.pending),box('',t(reason))),details,check))
 }
 function syncStarted(action,confirmed){
- if(!info.native||!model.bound)return;
- if(action==='manual'||confirmed){
-  exitStamp=null;syncing=true;syncStatus()
- }else if(action==='status'){
-  slowTimer=setTimeout(()=>{syncing=true;syncStatus()},900)
- }
+ if(!info.native||!model.bound||action!=='manual'&&!confirmed)return;
+ exitStamp=null;syncing=true;syncStatus()
 }
 function syncFinished(msg){
- clearTimeout(slowTimer);
  const visible=syncing;syncing=false;
  if(!info.native)return;
  const clean=msg.online&&msg.pending&&!msg.dirty&&!msg.queued&&
@@ -176,7 +172,7 @@ function send(action,fields={}){
  }
  busy=true;request=action;syncStarted(action,fields.confirmed);
  const id=info.native&&action!=='hello'?{requestId:++requestId}:{};
- document.querySelectorAll('[data-sync]').forEach(n=>n.disabled=true);
+ if(actionBusy())document.querySelectorAll('[data-sync]').forEach(n=>n.disabled=true);
  document.querySelectorAll('[data-connect]').forEach(n=>n.disabled=true);
  poll=setInterval(()=>orca.postMessage({action:'poll'}),150);
  timeout=setTimeout(()=>receive({error:'timeout',...id}),20000);
@@ -261,7 +257,7 @@ function syncSelection(){
  plan(additions,null,removals)
 }
 function syncButton(){
- const b=btn('sync','sync',syncSelection,'primary',!model.bound||busy);
+ const b=btn('sync','sync',syncSelection,'primary',!model.bound||actionBusy());
  b.dataset.sync='';b.title=t('sync');b.setAttribute('aria-label',t('sync'));
  if(draft.size)b.append(el('b','count',draft.size));
  return b
@@ -456,7 +452,7 @@ function selectionControls(rows){
  if(!model.bound){$('scope').replaceChildren(small(t('localHint')));return}
  const editable=rows.filter(r=>!lockedRow(r));
  const changeAll=checked=>{
-  if(busy&&request!=='status')return;
+  if(actionBusy())return;
   for(const r of editable)stage(r,checked);
   grid()
  };
@@ -466,7 +462,7 @@ function selectionControls(rows){
   txt(t('selected')+' · '+rows.filter(marked).length+' '+t('of')+' '+rows.length,'muted small'));
  if(draft.size){
   scope.append(txt(t('draftCount')+' · '+draft.size,'push accent'),
-   btn('discard',null,()=>{if(!busy||request==='status'){draft.clear();grid()}},'flat'))
+   btn('discard',null,()=>{if(!actionBusy()){draft.clear();grid()}},'flat'))
  }else scope.append(txt(t('draftNote'),'push small muted'));
  $('head').querySelector('[data-sync]').replaceWith(syncButton())
 }
@@ -553,7 +549,7 @@ function profileRow(r,depth,group){
    return row
   }
   const toggle=()=>{
-   if(mark.disabled||busy&&request!=='status'){mark.checked=marked(r);return}
+   if(mark.disabled||actionBusy()){mark.checked=marked(r);return}
    stage(r,!marked(r));grid();focusRow(k)
   };
   const mark=check(t('linked')+' '+name,marked(r),toggle,lockedRow(r)||blocked());
@@ -616,6 +612,31 @@ function menuFor(row,x,y,trigger){
  p.style.left=Math.max(6,Math.min(x,innerWidth-p.offsetWidth-8))+'px';p.style.top=Math.max(6,Math.min(y,innerHeight-p.offsetHeight-8))+'px';
  p.querySelector('button').focus({preventScroll:true})
 }
+// WebPanel сначала открывает blank.html. Возврат туда выгружает весь интерфейс Pages.
+function guardWebView(){
+ const mouse=e=>{if(e.button===3||e.button===4)e.preventDefault()};
+ for(const type of ['mousedown','mouseup','auxclick'])window.addEventListener(type,mouse,true);
+ window.addEventListener('keydown',e=>{
+  const altArrow=e.altKey&&!e.ctrlKey&&!e.metaKey&&['ArrowLeft','ArrowRight'].includes(e.key);
+  if(altArrow||e.key==='BrowserBack'||e.key==='BrowserForward')e.preventDefault()
+ },true);
+
+ // Драйвер может передать команду непосредственно WebView2, минуя события мыши.
+ const h=window.history;
+ if(h.length<2)return;
+ try{
+  if(!h.state)h.replaceState({orcavault:'start'},'');
+  if(h.state?.orcavault==='start')h.pushState({orcavault:'active'},'')
+ }catch{return}
+ const restore=()=>{if(h.state?.orcavault==='start')h.forward()};
+ window.addEventListener('popstate',()=>{
+  if(h.state?.orcavault!=='start')return;
+  h.forward();
+  // Несколько команд подряд могут отменить предыдущий переход WebView2.
+  setTimeout(restore,100)
+ })
+}
+if(window.chrome?.webview&&window.location.href==='about:blank')guardWebView();
 document.addEventListener('pointerdown',e=>{if(!$('popup').contains(e.target))hideMenu()});
 document.addEventListener('keydown',e=>{
  if(!$('popup').hidden){
@@ -907,17 +928,32 @@ function trashView(main){
  });
  main.append(box('card scroll',table(['profile','reason','deletedAt','expiry',''],rows)))
 }
+function logEntries(){
+ const entries=[];
+ for(const [at,event,subject,notice] of model.log){
+  // В старом журнале записывался запуск таймера без результата проверки.
+  const last=entries.at(-1);
+  if(event==='Проверка · timer'&&last?.event===event){last.count++;continue}
+  const quiet=event==='Синхронизация без изменений';
+  entries.push({at,event,notice,subject:quiet?'':subject,count:quiet?Number(subject):1})
+ }
+ return entries
+}
 function logView(main){
- main.append(title('log',small(t('total')+' · '+model.log.length)));
- if(!model.log.length){main.append(box('card',empty('empty','log')));return}
- const rows=model.log.map(([at,event,subject,notice])=>{
+ const entries=logEntries();
+ main.append(title('log',small(t('total')+' · '+entries.length)));
+ if(!entries.length){main.append(box('card',empty('empty','log')));return}
+ const rows=entries.map(({at,event,subject,notice,count})=>{
   const [group,code]=event.split(' · '),reason=model.errors[subject];
-  const isError=notice&&!!reason,waiting=group==='В очереди'||event==='Ожидает перезапуска';
-  const label=isError?'error':waiting?event==='Ожидает перезапуска'?'pending':'queued':notice?'notice':'ok';
-  const op=code?translate(group)+' · '+t(({manual:'sync',host:'host',enable:'enable'})[code]||code):isError?t('sync'):translate(event);
-  return tr(iso(at),op,subject?.includes('/')?nameOf(subject):translate(subject),
-   tag(label,isError?'red':waiting?'blue':notice?'amber':'green',isError?'warning':waiting?'clock':notice?'warning':'check'),
-   isError?translate(event):'—',isError?btn('retry','sync',()=>send('manual'),'link'):'')
+  const error=group==='Ошибка'?event.slice('Ошибка · '.length):notice&&reason===event?event:'';
+  const profile=subject?.includes('/')?nameOf(subject):error?'—':translate(subject);
+  if(error)return tr(iso(at),t('Синхронизация'),profile,tag('error','red','warning'),translate(error),
+   reason===error?btn('retry','sync',()=>send('manual'),'link'):'');
+  const op=code?translate(group)+' · '+t(({manual:'sync',host:'host',enable:'enable'})[code]||code):translate(event);
+  const result=group==='В очереди'?tag('queued','blue','clock'):
+   event==='Ожидает перезапуска'?tag('pending','blue','clock'):
+   notice&&event!=='Связь восстановлена'?tag('notice','amber','warning'):tag('ok','green','check');
+  return tr(iso(at),count>1?op+' × '+count:op,profile,result,'—','')
  });
  main.append(box('card scroll',table(['time','operation','profile','result','reason',''],rows)))
 }

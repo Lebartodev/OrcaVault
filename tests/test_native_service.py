@@ -194,6 +194,21 @@ class NativeConnection(TestCase):
                 self.assertEqual(wrap.call_args.kwargs["server_hostname"], "lab.local")
                 self.assertEqual(self.dials[-1], self.ip)
 
+    def test_status_refresh_does_not_run_the_minute_timer_early(self):
+        now = 1800000000
+        self.service.router.clock = lambda: now
+        state = self.connect()
+        for _ in range(14):
+            now += 4
+            self.service.refresh()
+            self.assertEqual(self.call()["log"], state["log"])
+            self.service.tick()
+        self.assertEqual(len(self.server.inventories), 1)
+        now += 4
+        self.service.tick()
+        self.assertEqual(len(self.server.inventories), 2)
+        self.assertEqual(self.call()["log"][0][1], "Синхронизация без изменений")
+
     def test_connect_downloads_existing_inventory_once_and_reports_its_size(self):
         state = self.connect()
         self.assertEqual(len(self.server.inventories), 1)

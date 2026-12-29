@@ -7,6 +7,8 @@ from contextlib import closing
 from files import checked
 from presets import require, uid
 
+QUIET_CHECK = "Синхронизация без изменений"
+
 
 def copy_bases(root, vault):
     """Ревизии в момент загрузки окна. Не создаём БД для нового подключения."""
@@ -119,7 +121,17 @@ class Store:
             )
             require(update.rowcount == 1, "Данные изменились. Обновите список")
             db.executemany("DELETE FROM copies WHERE id=?", self.consumed)
-            db.executemany("INSERT INTO log VALUES(?,?,?,?)", self.events)
+            for entry in self.events:
+                at, event, _, _ = entry
+                if event == QUIET_CHECK:
+                    updated = db.execute(
+                        "UPDATE log SET at=?, subject=subject+1 "
+                        "WHERE rowid=(SELECT max(rowid) FROM log) AND event=?",
+                        (at, event),
+                    )
+                    if updated.rowcount:
+                        continue
+                db.execute("INSERT INTO log VALUES(?,?,?,?)", entry)
             hit("sqlite_uncommitted")
         self.events.clear()
         self.saved = body

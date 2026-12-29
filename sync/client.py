@@ -18,7 +18,7 @@ from presets import (
     system_parent,
 )
 from rules import merge, order, same
-from store import Store
+from store import QUIET_CHECK, Store
 from transport import Offline
 
 RESELECT = "Файл изменился. Выберите копию заново"
@@ -91,6 +91,7 @@ class Client:
             self.s["last_loaded"] = loaded.copy()
 
     def log(self, event, subject="", notice=False):
+        self._logged = True
         self.store.log(self.clock(), event, subject, notice)
 
     def commit(self, step=None):
@@ -98,10 +99,10 @@ class Client:
         if step:
             self.hit(step)
 
-    def issue(self, subject, message):
+    def issue(self, subject, message, *, repeat=False):
         self.errors[subject] = message
-        if self.s["problems"].get(subject) != message:
-            self.log(message, subject, True)
+        if repeat or self.s["problems"].get(subject) != message:
+            self.log("Ошибка · " + message, subject, True)
 
     def inventory(self):
         require(self.current(), "Клиент приостановлен")
@@ -1152,11 +1153,23 @@ class Client:
             self.hit("compact_revision")
         return count
 
+    def _log_result(self, reason, previous):
+        # За цикл бывает несколько commit. Подробные записи уже отражают выполненные действия.
+        if self._logged or self.errors or self.conflicts:
+            return
+        if previous and (previous.tips != self.h.tips or previous.gone != self.h.gone):
+            self.log("Обновлён список профилей")
+        elif reason in ("connect", "startup", "switch"):
+            self.log("Проверка · " + reason)
+        else:
+            self.log(QUIET_CHECK, "1")
+
     def cycle(self, reason="manual", closed=False):
         if not self.current():
             return False
         self.errors = {}
-        self.log("Проверка · " + reason)
+        self._logged = False
+        previous = self.h
         try:
             self.recover(closed)
             local = self.capture()
@@ -1186,6 +1199,7 @@ class Client:
                     self.h = self.inventory()
             if self.s["attempt"]:
                 self.log("Связь восстановлена", notice=True)
+            self._log_result(reason, previous)
             self.online = True
             self.s.update(attempt=0, retry=0, last_ok=int(self.clock()))
         except (Offline, HTTPException, TimeoutError):
@@ -1194,11 +1208,12 @@ class Client:
             delay = (10, 30, 60)[min(n, 2)]
             self.s.update(attempt=n + 1, retry=int(self.clock()) + delay)
             message = "Нет связи. Изменения сохранены в очереди" if self.queue else "Нет связи с Moonraker"
-            self.issue("HTTP", message)
+            self.issue("HTTP", message, repeat=True)
         except (ValueError, KeyError, TypeError, OSError) as exc:
             self.online = False
             self.s["retry"] = int(self.clock()) + 60
-            self.issue("Сверка", str(exc) if type(exc) is ValueError else "Проверьте диск и схему ответа")
+            message = str(exc) if type(exc) is ValueError else "Проверьте диск и схему ответа"
+            self.issue("Сверка", message, repeat=True)
         self.s["problems"] = self.errors.copy()
         self.commit()
         return self.online
