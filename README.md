@@ -1,102 +1,93 @@
-# OrcaVault 1.0.0-rc.15
+<p align="center">
+  <img src="images/orcavault.svg" width="72" height="72" alt="">
+</p>
+<h1 align="center">OrcaVault</h1>
+<p align="center">Share OrcaSlicer profiles between computers through your printer’s Moonraker database.</p>
+<p align="center">
+  <a href="https://github.com/Lebartodev/OrcaVault/releases/latest/download/orcavault.py"><strong>Download orcavault.py</strong></a>
+  · <a href="#install">Install</a>
+  · <a href="#add-a-second-computer">Add a second computer</a>
+  · <a href="https://github.com/Lebartodev/OrcaVault/releases">Release notes</a>
+</p>
 
-OrcaVault синхронизирует выбранные профили принтеров, печати и филаментов между компьютерами через Moonraker. Вкладка в OrcaSlicer показывает совместимость, различия, историю, очередь и конфликты.
+Say you’ve just dialled in a spool of ABS on the workshop PC. The next time you slice on your laptop, you want the same temperature and flow settings. OrcaVault keeps a shared copy of the profiles you choose, so you can pick up where you left off.
 
-**Кандидат в релиз.** Для локальной установки подготовлена RC15. Два процесса с общей папкой проверены на имитаторе API Orca и локальном HTTP-стенде Moonraker. Проверка двух окон в самом OrcaSlicer и установка через Orca Cloud ещё предстоят. На Windows 11 x64 с OrcaSlicer MSIX 2.5.4.0 и встроенным Python 3.12.13 подтверждена отправка трёх профилей из RC9. До завершения приёмки используйте отдельную конфигурацию Orca и тестовые профили.
+You can sync a printer, a filament, or a print profile. Everything else stays local. In the example below, both computers share the printer, Black ABS, the Fine print profile and its parent. Matte PLA and Natural PETG stay on this PC.
 
-## Закрытая проверка через Orca Cloud
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/profiles-dark.png">
+  <img src="images/profiles.png" alt="OrcaVault in OrcaSlicer. Four of seven profiles are shared, including a parent profile required by Fine.">
+</picture>
 
-OrcaVault пока не опубликован в Plugin Hub. Для проверки используйте отдельную конфигурацию Orca, тестовый аккаунт и имитатор Moonraker. Встроенная синхронизация профилей самой Orca настраивается отдельно. OrcaVault обменивается профилями напрямую с Moonraker.
+## Install
 
-1. Войдите в Orca Cloud в приложении. Владелец тестовой карточки может найти её в **Plugins**. Если доступ предоставлен по закрытой ссылке, откройте её под тем же аккаунтом и выберите **Subscribe**.
-2. В OrcaSlicer откройте **Plugins → Refresh** и включите **Activate** у OrcaVault. Устанавливайте только одну копию плагина в каждой конфигурации. Проверьте запрошенные разрешения и продолжите с шага 4 ниже.
-3. Для обновления выберите OrcaVault в **Plugins**, нажмите **Update** и проверьте номер версии и статус. При повторном запросе разрешений сверьте адрес. Для удаления отключите **Activate** и удалите локальную копию через контекстное меню. Подпиской и карточкой автора управляют отдельно.
+You need OrcaSlicer with **Plugins → Install local plugin** and a Moonraker instance that allows database reads and writes. The plugin runs inside OrcaSlicer. There’s no separate Python setup, printer service or firmware change.
 
-В одной конфигурации OrcaVault сохраняет очередь одного аккаунта. При несовпадении аккаунта и папки профилей обмен приостанавливается. В RC8 при обнаружении смены облачного аккаунта вкладка скрывает прежние данные. Вернитесь к исходному аккаунту и нажмите **Повторить**. Для другого аккаунта используйте отдельную конфигурацию. Сохраните папку с очередью.
+1. Download [**orcavault.py**](https://github.com/Lebartodev/OrcaVault/releases/latest/download/orcavault.py) from the latest release. Keep the filename as it is.
+2. In OrcaSlicer, open the menu next to **File** and choose **Plugins**. Click the arrow beside **Install plugin**, choose **Install local plugin**, then click the button and select the file.
+3. Enable **Activate** for OrcaVault. Open the **OrcaVault** tab and check the printer name and Moonraker address.
+4. Click **Connect**. If Orca asks for network access, verify the host before allowing it. Click **Retry** if prompted. On an empty server, confirm that you want to create a vault.
+5. Open **Profiles**, check the profiles to share and click **Sync now**. Review any proposed changes before confirming.
 
-## Установка одного файла
+Start with a spare profile while you get familiar with version 0.1. You can install it locally without an Orca Cloud subscription.
 
-1. Возьмите готовый файл `orcavault.py`. Сохраните имя при обновлении. Отдельно устанавливать Python или запускать консоль не нужно.
-2. В OrcaSlicer откройте меню кнопкой справа от **File** и выберите **Plugins**. Нажмите стрелку рядом с **Install plugin**, выберите **Install local plugin**, затем нажмите саму кнопку и укажите файл.
-3. Если рядом с OrcaVault указано **Inactive**, установите флажок **Activate**. Для работы нужны фоновый поток, доступ к профилям и сеть для выбранного узла. Проверяйте адрес в запросе Orca. Плагин не запрашивает полный доступ.
-4. Откройте верхнюю вкладку **OrcaVault**. Проверьте активный принтер и адрес Moonraker. Можно оставить имя принтера, например `http://printer.local`. Адрес можно изменить вручную, в том числе указать IP и порт. Кнопка **Подставить из профиля** возвращает исходное значение. После подключения адрес запоминается только в OrcaVault. Профиль принтера остаётся прежним.
-5. Нажмите **Подключить**. Если Orca показывает **Plugin permission request**, сверьте адрес. После **Yes** нажмите **Повторить** в форме или **Синхронизировать** для уже сохранённого подключения. Адрес и способ доступа останутся в форме. Если нужен ключ, введите его заново. При отказе плагин в этом сеансе приостановит сетевые попытки для подключения до вашего действия.
-6. Для пустого сервера отдельно подтвердите создание хранилища. Создавайте его с одного ПК. Дождитесь успешного подключения, затем подключайте остальные. Идентификатор хранилища определится автоматически.
-7. В **Профилях** отметьте нужные строки и нажмите **Синхронизировать**. Если откроется список изменений, проверьте его и подтвердите. Повторите выбор на втором ПК. Для разных копий одного профиля выберите направление обмена.
+## Add a second computer
 
-## Выбор профилей
+Install the same file on the second computer and connect to the **same Moonraker server**. Both computers need the relevant system presets installed in OrcaSlicer.
 
-В **Настройки → Принтеры** видно, какой принтер выбран в OrcaSlicer. Нажмите на имя принтера, чтобы открыть его профили. Выбор в Orca и адрес хранилища при этом сохраняются. Просматривать локальные профили можно и до подключения.
+Open **Profiles → Only in storage**, select the profiles you want and click **Sync now**. If a local profile already exists with different settings, compare the two copies before choosing which one to keep. OrcaVault includes any required user-created parent profiles.
 
-В **Профили → По принтерам** у каждого пользовательского принтера есть свой раздел с настройками принтера, филаментами и профилями печати. Общий профиль может отображаться в нескольких разделах. Флажки и счётчики синхронизации относятся к выбранному в Orca принтеру. У остальных доступен просмотр параметров и JSON. Чтобы синхронизировать профили другого принтера, выберите его в OrcaSlicer и проверьте подключение к хранилищу. Раздел **Только в хранилище** по умолчанию свёрнут.
+![Three profiles waiting to be applied on the second computer, including the parent of the Fine profile](images/second-computer.png)
 
-Для выбранного принтера Orca подтверждает совместимость, учитывая для филаментов и текущий профиль печати. Для остальных OrcaVault сверяет список совместимых принтеров с именем принтера и его непосредственной базой. Если совместимость задана выражением, появится отметка **Проверить в Orca**. Материалы с ограничениями по процессу помечены **Зависит от профиля печати**. Итоговый набор таких профилей виден после выбора принтера в Orca.
+**Pending restart** means Orca is still using the settings it loaded earlier. Save or discard your edits, click **Check before closing**, wait for the check to finish, then quit and reopen OrcaSlicer. The selected profiles should now read **In sync**.
 
-Для просмотра без повторов откройте **Вся библиотека**. Здесь профили сгруппированы по типу, а колонка **В Orca** показывает совместимость с текущим выбором. При подключении флажки в библиотеке действуют для текущего хранилища. В обоих режимах из выбора исключены повреждённые файлы и локальные профили, которые Orca скрыла или не загрузила. Если ранее подключённый файл повреждён, связь сохраняется и появляется предупреждение. Профиль, существующий только в хранилище, можно получить на новый компьютер.
+## What happens when you edit a profile?
 
-Названия филаментов и профилей печати выровнены по заголовкам своих групп. Дочерний профиль отображается под базовым с отступом, когда видны оба. Если для синхронизации нужна скрытая пользовательская база, которую Orca успешно загрузила, проверьте её в списке изменений перед подтверждением.
+You can check and uncheck profiles freely. Your selection takes effect when you click **Sync now**. Once a profile is linked, saving it in OrcaSlicer starts a sync automatically. OrcaVault also checks at startup, on reconnect and about once a minute while Orca is running.
 
-Флажки меняют выбор только на странице. Поиск, фильтрация и переходы между разделами сохраняют отметки. **Выбрать всё** и **Снять все отметки** действуют на доступные строки в раскрытых разделах с учётом фильтров. **Отменить изменения** возвращает весь предыдущий выбор. При смене принтера или перезапуске неподтверждённый выбор сбрасывается.
+- **Offline** — saved edits stay in a local queue, even across a restart. OrcaVault retries when the connection returns.
+- **Two edits to one profile** — if the shared copy changed while you were editing, review the proposed result before sending it. Independent changes can be combined.
+- **Two edits to the same setting** — you choose which value to keep. The original, local and shared values appear side by side.
 
-**Синхронизировать** применяет все изменения за один цикл. Для одной видимой совместимой локальной копии без команд G-code и пользовательских зависимостей достаточно нажатия кнопки. Для группы, получения, замены и удаления предусмотрен предварительный просмотр. Отмена в диалоге возвращает к редактированию выбора. Ранее подключённые профили продолжают синхронизироваться в фоне.
+Here, both computers started at 0.18 mm. One saved 0.12 mm while the other saved 0.14 mm. Choosing **Your copy** keeps 0.14 mm. Nothing is sent until you click **Merge and send**.
 
-## Обмен и применение
+![Choosing a layer height in the merge dialog](images/conflict.png)
 
-- При подключении по имени плагин запоминает IP после проверки хранилища. В **Настройки → Подключение** виден проверенный IP. При следующей синхронизации, в том числе после перезапуска, плагин сначала сверяет UUID по сохранённому адресу. Если IP недоступен или хранилище другое, плагин повторно определяет адрес по имени. Обмен продолжится только при совпадении UUID. Если вы ввели числовой IP вручную, при его смене обновите адрес в настройках.
-- Плагин проверяет активный принтер при запуске, сохранении, восстановлении связи, вручную и по таймеру раз в минуту. Обмен продолжается при работе в других вкладках. Локальная очередь переживает перезапуск.
-- При запросе ключа API или JWT используйте HTTPS. Секрет хранится в памяти до завершения сеанса. При следующем запуске введите его снова. Для подключения без ключа плагин возобновляет обмен автоматически. Если изменился UUID хранилища или исходный адрес в профиле Orca, обмен приостанавливается. Чтобы перейти с имени на IP той же базы, откройте **Настройки**, укажите адрес и нажмите **Подключить**. Плагин сверит UUID. Если к этой базе привязано несколько профилей принтера, смена адреса блокируется.
-- Профили должны быть обычными пользовательскими JSON. Родительские профили подключаются автоматически. Системные базы должны быть установлены в Orca на обоих ПК. Настройки подключения остаются локальными. Перед подтверждением входящего G-code проверьте команды и источник.
-- Если появились входящие изменения, OrcaVault отправляет уведомление в **Prepare** при ближайшем доступном вызове интерфейса Orca. До перезапуска действуют прежние настройки. Вкладка OrcaVault показывает число ожидающих изменений. Нажмите **Профили**, чтобы просмотреть создание, обновление, переименование и удаление файлов.
-- Сохраните или отмените правки в Orca и нажмите **Проверить перед выходом** в OrcaVault. Дождитесь окончания синхронизации. Плагин повторно проверит состояние редактора и список загруженных профилей после ответа Moonraker. Если проверка прошла, закройте Orca с этой вкладки и откройте снова. Подсказка об успешной проверке действует 12 секунд. Если продолжили редактирование, выполните проверку ещё раз.
-- Индикатор обмена во вкладке не блокирует закрытие программы. При выходе плагин ещё раз проверяет файлы и применяет подготовленные изменения. Если исполнитель занят, снимок устарел или файл изменился, применение откладывается. Загрузку профилей плагин проверяет при следующем запуске.
-- Если после удаления в Orca плагин обнаружит пропажу файла, откройте **Профили** в уведомлении и выберите **Оставить на принтере** или **Удалить везде**.
-- Если вы переименовали обычный профиль в самой Orca, проверьте старое и новое имя в уведомлении. Нажмите **Сохранить историю** и подтвердите новое имя для всех устройств. Плагин предложит это действие только для единственного совпадения типа и всех синхронизируемых параметров, когда Orca уже загрузила новый файл. Проверьте, что это действительно тот же профиль. Для базовых профилей и родителей с зависимостями используйте **Переименовать** в OrcaVault.
-- Снятие флажка после подтверждения перемещает серверную копию в корзину и отключает обмен на всех ПК. Локальные копии сохраняются. **Удалить везде** дополнительно удаляет связанные копии после проверки правок. При конфликте сравните версии и выберите спорные значения.
+### Review or undo a change
 
-## Несколько окон OrcaSlicer
+Open **History**, filter by profile and select two versions to compare them. You can restore a previous version from the same view. New vaults keep 25 versions per profile by default.
 
-Для проверки откройте два экземпляра Orca с одной тестовой конфигурацией, одним аккаунтом и одной версией плагина. Выберите один и тот же подключённый профиль. У каждого окна своя исходная копия. Плагин фиксирует сохранённые правки в локальной очереди до отправки. Несохранённые изменения редактора остаются в текущем окне.
+![The first and sixth versions of a print profile differ in layer height, infill and wall count](images/compare.png)
 
-1. В первом окне измените высоту слоя, сохраните профиль и дождитесь синхронизации.
-2. Во втором окне измените заполнение и высоту слоя. Сохраните тот же профиль и перейдите на вкладку OrcaVault. Если вкладка уже открыта, диалог появится после обновления данных.
-3. В диалоге **Ваша версия профиля устарела** проверьте исходные значения, свою копию, версию принтера и итог. Для спорных параметров выберите источник. Даже если все правки независимы, при устаревшей версии требуется подтверждение.
-4. Нажмите **Объединить и отправить**. Отмена сохраняет правку в очереди. Для повторного просмотра нажмите **Синхронизировать**. Если пока вы выбирали значения поступила новая правка, проверьте сравнение заново.
+> [!IMPORTANT]
+> Unchecking a linked profile and confirming the change moves the shared copy to **Trash** and stops sync for that profile on all computers. Local copies remain. You have 30 days to restore the shared copy. To pause sync on just one computer, deactivate the plugin there.
 
-Orca сохраняет общий файл до вызова плагина. При неоднозначном расхождении сложных параметров обмен этим профилем приостанавливается. Проверьте значения в нужном окне и сохраните профиль повторно. Для применения входящих файлов закройте все экземпляры Orca. Если последний экземпляр занят обменом или не подтвердил завершение, план останется в очереди. Отключение плагина и закрытие вкладки не применяют план.
+## Connection and privacy
 
-RC15 работает со штатным Moonraker. Обновления проверяются при синхронизации и по таймеру. Серверной рассылки и атомарной блокировки записи между разными компьютерами в этой версии нет.
+OrcaVault uses the active printer’s Moonraker address. You can override it in the tab without editing the printer profile. When connecting by hostname, OrcaVault remembers the verified IP and checks the vault ID before reusing it.
 
-## История и автоматическая очистка
+The shared database contains profile settings and revision history. Printer connection details stay on each computer. For API key or JWT authentication, use HTTPS. Credentials stay in memory for the session, so you’ll need to enter them again after restarting OrcaSlicer. Review incoming custom G-code before accepting it.
 
-Новое хранилище по умолчанию оставляет 25 версий на профиль. В разделе **Настройки → История** можно выбрать 10, 25, 50, 100 или снять лимит. Лимит общий для всех компьютеров. Спорные ветви сохраняются до разрешения конфликта. Содержимое корзины можно восстановить в течение 30 дней по часам клиента. Срок действует и при снятом лимите версий. Проверьте часы на обоих ПК.
+## Update or remove
 
-**При переходе с RC1–RC3** прежний лимит по-прежнему только скрывает записи. Сначала обновите плагин на всех компьютерах. Затем на одном из них откройте **Настройки → История**, выберите лимит, нажмите **Включить очистку** и подтвердите изменение. После этого старые сборки перестанут синхронизироваться с этим хранилищем. Включение действует для всех ПК. Изменяйте лимит с одного ПК за раз.
+Close other OrcaSlicer windows first. To update, install the new `orcavault.py` through **Install local plugin**, confirm replacement and check **Activate**. Restart OrcaSlicer before opening more windows.
 
-Очистка необратима. При обмене плагин постепенно удаляет из базы содержимое старых версий и просроченной корзины. Большая история может потребовать нескольких синхронизаций. Повышение лимита не вернёт очищенные данные. Для проверки отставших ПК остаются служебные записи без имени и параметров профиля. Если исходная версия очищена, спорные изменения требуют выбора целой копии. Для очистки хотя бы один компьютер с активным принтером должен выходить на связь.
+To remove the plugin, right-click OrcaVault in **Plugins** and choose the removal option. Your local profiles and Moonraker vault remain. Keep the `.orcavault` folder in the OrcaSlicer data directory if you plan to reinstall. It holds the device identity, settings and pending edits.
 
-В карточке **Хранилище** показан размер последнего полного ответа Moonraker после распаковки. При поддержке gzip плагин запрашивает сжатый ответ. Предел чтения составляет 16 МиБ. Для новых версий действует порог 15,5 МиБ с запасом на служебные данные. При заполнении от 80% этого порога появится предупреждение. Проверьте лимит версий и очистку истории. Если новая версия не помещается, она останется в очереди. Размер ответа может измениться при параллельной записи и отличается от размера файла базы на принтере.
+## Compatibility and testing
 
-## Удаление, повторная установка и обновление
+The local installer was tested with earlier builds on Windows 11 and OrcaSlicer 2.5.4. The 0.1.0 package was tested across Windows and a Linux VM using a simulated OrcaSlicer host and Moonraker server. The screenshots show the plugin with those test profiles. Testing with two full OrcaSlicer installations is still pending.
 
-Чтобы остановить обмен, откройте **Plugins** и снимите **Activate** у OrcaVault. Фоновый поток работает только внутри процесса Orca. Для удаления пакета щёлкните правой кнопкой по строке OrcaVault и выберите команду удаления. Профили и серверная база сохранятся. Оставьте папку `.orcavault` в каталоге данных Orca. В ней хранятся настройки, идентификатор устройства и очередь.
+<details>
+<summary>Build and run the test suite</summary>
 
-Для повторной установки откройте ту же конфигурацию Orca под тем же аккаунтом. Установите `orcavault.py` через **Install local plugin** и включите **Activate**. Если Orca снова запросит разрешения, проверьте адрес узла. При переустановке RC4 в тестовой Orca сохранились настройки, выбор профилей, история и неотправленная правка. После подключения плагин отправил её один раз. Создавать хранилище заново не нужно.
+Use Python 3.12 and Node.js 24 from the repository root. The plugin itself uses the Python standard library.
 
-Для локального обновления до RC15 закройте остальные экземпляры Orca. Оставьте старую версию установленной. В **Plugins → Install local plugin** выберите новый файл с тем же именем `orcavault.py` и подтвердите замену. Проверьте номер версии и статус **Activated**. Если видите **Inactive**, включите **Activate**. Orca может снова запросить разрешения. Перезапустите Orca перед открытием других окон.
-
-**Переход с RC4 на RC5** сохраняет формат хранилища и очереди. На имитаторе при обновлении без сети сохранились тема, язык и правка в очереди. После подключения правка ушла один раз. До первого ответа Moonraker в текущем сеансе история помечена как недоступная. При последующем разрыве связи видны данные последней проверки и предупреждение. Локальная очередь видна в обоих случаях.
-
-При переходе с 0.5.2 или 0.5.3 остановите старый `serve` и удалите старый адаптер по инструкции той версии. Сохраните `.orcavault`. Установите новый файл в той же конфигурации и с тем же аккаунтом. Старая операция восстановления без идентификатора исходной ревизии потребует повторного подтверждения.
-
-## Сборка и тесты для разработчика
-
-Используются стандартная библиотека CPython 3.12 и Node.js 24. Команды запускаются из корня проекта. Первая создаёт `dist/orcavault.py` для локальной установки и идентичный файл `dist/cloud/<версия>/orcavault_win_x86_64.py` для загрузки в Orca Cloud. Сборка ничего не публикует. Вторая проверяет плагин с имитатором Moonraker. Проверки совместимости с прежним установщиком выполняются на Windows.
-
-```powershell
-py -3.12 -B -X utf8 ui/build.py
-py -3.12 -B -X utf8 tests/check.py
-py -3.12 -B -X utf8 -m tests.interruptions
-py -3.12 -B -X utf8 -m tests.stress all
+```sh
+python ui/build.py
+python tests/check.py
 ```
 
-Отдельный интерфейсный тест `node tests/browser_test.cjs` использует Playwright 1.62.1, установленный Edge и тестовый Host. При необходимости передайте путь к Python 3.12 первым аргументом. В GitHub Actions выполняется один переносимый набор без браузера, принтера и нагрузочных тестов.
+The local installation file is `dist/orcavault.py`. The tests use temporary profiles and a local Moonraker simulator. Windows also runs the legacy installer and upgrade checks.
+
+</details>
