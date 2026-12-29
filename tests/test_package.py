@@ -436,6 +436,48 @@ class NativePackage(PackageCase):
         self.assertEqual({row["key"] for row in state["rows"] if row["pid"]}, {*ALL, D})
         self.assertEqual(len([k for k in self.server.posts if not k.startswith("device_")]), 5)
 
+    def test_two_devices_review_offline_edits_after_restart(self):
+        def save_offline(app, folder, **changes):
+            path = profile_path(self.home / folder, P, False)
+            saved = dict(read(path), **changes)
+            write(path, saved)
+            preset = app.bundle.prints.find_preset("OV Child")
+            preset.config_value, preset.config_keys = saved.get, saved.keys
+            app.page.on_lifecycle_event(app.saved, SimpleNamespace(name="OV Child", msg="overwrite"))
+            self.assertEqual(app.call("status")["queued"], 1)
+
+        a = self.enroll("A")
+        self.enroll("B").close()
+        b = self.open("B")
+        self.assertTrue(b.call("status")["online"])
+        self.server.offline = True
+        save_offline(a, "A", layer_height="0.12", wall_loops="4")
+        save_offline(b, "B", layer_height="0.14", sparse_infill_density="22%")
+        b.close()
+        b = self.open("B")
+        self.assertEqual(b.call("status")["queued"], 1)
+
+        self.server.offline = False
+        self.assertFalse(a.call("manual")["queued"])
+        state = b.call("manual")
+        self.assertEqual(state["queued"], 1)
+        ((pid, review),) = state["conflicts"].items()
+        self.assertEqual(set(review["fields"]), {"layer_height"})
+        self.assertEqual(review["result"]["wall_loops"], "4")
+        self.assertEqual(review["result"]["sparse_infill_density"], "22%")
+        self.assertEqual(review["ours"]["layer_height"], "0.14")
+        self.assertEqual(review["theirs"]["layer_height"], "0.12")
+        result = b.call("resolve", pid=pid, refs=review["refs"], choices={"layer_height": "left"})
+        self.assertFalse(result["conflicts"] or result["queued"] or result["errors"])
+        self.assertEqual(a.call("manual")["pending"], 1)
+        a.close()
+        b.close()
+        for folder in ("A", "B"):
+            applied = read(profile_path(self.home / folder, P, False))
+            self.assertEqual(applied["layer_height"], "0.14")
+            self.assertEqual(applied["wall_loops"], "4")
+            self.assertEqual(applied["sparse_infill_density"], "22%")
+
     def test_update_preserves_offline_save_and_publishes_it_once(self):
         self.check_update()
 
