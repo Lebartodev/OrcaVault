@@ -74,9 +74,13 @@ Close other OrcaSlicer windows first. To update, install the new `orcavault.py` 
 
 To remove the plugin, right-click OrcaVault in **Plugins** and choose the removal option. Your local profiles and Moonraker vault remain. Keep the `.orcavault` folder in the OrcaSlicer data directory if you plan to reinstall. It holds the device identity, settings and pending edits.
 
+If a child profile got stuck in 0.1.0 after a save, update both computers to 0.1.1 and reconnect to the same vault. OrcaSlicer sometimes leaves a setting out of the file when it matches the parent. OrcaVault now checks the parent before clearing this error. Restart OrcaSlicer if prompted. If the profile still shows **Error**, compare the local and shared values before replacing either copy.
+
 ## Compatibility and testing
 
-The local installer was tested with earlier builds on Windows 11 and OrcaSlicer 2.5.4. The 0.1.0 package was tested across Windows and a Linux VM using a simulated OrcaSlicer host and Moonraker server. The screenshots show the plugin with those test profiles. Testing with two full OrcaSlicer installations is still pending.
+We tested the 0.1.1 build in two running copies of OrcaSlicer 2.5.5 on Windows 11 and an Ubuntu VM. Both used separate test profiles and shared one simulated Moonraker server. We recovered a child profile that had stopped syncing in 0.1.0, edited it on both computers and resolved a conflict over layer height. All five profiles matched the vault after restart.
+
+The test used prepared plugin folders. We tested the **Install local plugin** workflow separately with earlier builds on Windows 11 and OrcaSlicer 2.5.4.
 
 <details>
 <summary>Build and run the test suite</summary>

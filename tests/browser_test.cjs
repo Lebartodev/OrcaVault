@@ -115,6 +115,7 @@ async function run(){
   console.log('Offline startup, cached history and reconnect OK');
   await nav('Профили');
   assert.equal(await loc('#profiles th').count(),8);
+  assert.ok(await loc('#profiles .dependency svg.icon').count());
   const row=loc('[data-key="process/OV Child"]');
   const group=loc('#profiles .groupTitle');
   const keys=()=>loc('#profiles [data-key]').evaluateAll(rs=>rs.map(r=>r.dataset.key));
@@ -197,11 +198,14 @@ async function run(){
     const before=panel.getBoundingClientRect();
     s.scrollLeft=s.scrollWidth;
     const end=grid.getBoundingClientRect().right<=s.getBoundingClientRect().right+1;s.scrollLeft=0;
-    return {viewport:innerWidth,table:grid.offsetWidth,area:s.clientWidth,panel:panel.clientWidth,end,overflow:document.documentElement.scrollWidth>innerWidth,
+    const version=grid.querySelector('th:nth-child(6)');
+    const range=document.createRange();range.selectNodeContents(version);
+    return {viewport:innerWidth,versionLines:range.getClientRects().length,table:grid.offsetWidth,area:s.clientWidth,panel:panel.clientWidth,end,overflow:document.documentElement.scrollWidth>innerWidth,
      overlap:s.getBoundingClientRect().right>before.left+1,
      clipped:[...document.querySelectorAll('#profiles td,#profiles th')].filter(e=>e.scrollWidth>e.clientWidth+1).length}
    });
    console.log(JSON.stringify(measure));assert(!measure.overflow&&measure.end&&!measure.clipped);
+   assert.equal(measure.versionLines,1);
    if(width>=940)assert(!measure.overlap)
   };
   for(const width of [1480,1280,1188,1100,960,800,1480])await draw(width);
@@ -420,6 +424,10 @@ async function run(){
   });
   const submit=loc('#dialog footer .primary');
   assert.ok(await submit.isDisabled());
+  assert.ok(await loc('#dialog .merge-preview select').evaluate(s=>{
+   const ctx=document.createElement('canvas').getContext('2d');ctx.font=getComputedStyle(s).font;
+   return [...s.options].every(o=>ctx.measureText(o.text).width+32<=s.clientWidth)
+  }));
   await loc('#dialog .merge-preview select').selectOption('left');
   assert.ok(await submit.isEnabled());
   assert.deepEqual(await loc('#dialog tbody td:last-child b').allTextContents(),['5']);

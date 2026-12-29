@@ -4,14 +4,13 @@ import time
 from contextlib import contextmanager, nullcontext
 from ipaddress import ip_address
 
-from client import Client
+from client import CONNECTION_CHANGED, Client
 from files import checked, read, write
 from presenter import ConnectedMoon, execute
 from presets import key, require, uid
 from scheduler import Scheduler
 from transport import MissingItem, Offline, RemoteMoon
 
-NATIVE_CHANGED = "Подключение сменилось"
 NATIVE_ADDRESS = "Адрес не совпадает с активным принтером"
 NATIVE_BINDING = "Проверьте сохранённые подключения"
 NATIVE_CREATE = "Проверьте адрес и повторите создание хранилища"
@@ -28,7 +27,7 @@ class _NativeMoon(ConnectedMoon):
         self.initial = None
 
     def _exchange(self, method, key=None, value=None):
-        require(not self.changed(), NATIVE_CHANGED)
+        require(not self.changed(), CONNECTION_CHANGED)
         # Orca отклоняет запрос из потока до ответа на диалог. Не повторять его по таймеру.
         require(not self.permission_pending, "networkPermission")
         try:
@@ -176,7 +175,7 @@ class NativeService:
             identity, deadline, _ = self.confirmation
             if invalid or (name, address) != identity[:2] or time.monotonic() >= deadline:
                 self.confirmation = None
-        require(not router.changed(), NATIVE_CHANGED)
+        require(not router.changed(), CONNECTION_CHANGED)
         key("machine", name)
         if address and not invalid:
             require(RemoteMoon(address).address == address, NATIVE_ADDRESS)
@@ -227,7 +226,7 @@ class NativeService:
                 except MissingItem:
                     raise ValueError(NATIVE_VAULT) from None
                 if vault is None:
-                    require(not router.changed(), NATIVE_CHANGED)
+                    require(not router.changed(), CONNECTION_CHANGED)
                     self.confirmation = identity, time.monotonic() + 60, moon
                     return dict(
                         createRequired=True, address=address, active=name, detected=detected, auth=auth
@@ -237,7 +236,7 @@ class NativeService:
 
     def _bind(self, moon, vault, host, mode, auth):
         router, address = self.router, moon.address
-        require(not router.changed(), NATIVE_CHANGED)
+        require(not router.changed(), CONNECTION_CHANGED)
         updated = {**self.bindings, vault: dict(address=address, auth=auth)}
         if updated != self.bindings:
             write(self.path, updated)

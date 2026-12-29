@@ -557,7 +557,7 @@ function profileRow(r,depth,group){
   const menu=tool('actions','more',e=>{e.stopPropagation();const b=e.currentTarget.getBoundingClientRect();menuFor(r,b.left,b.bottom,e.currentTarget)});
   menu.setAttribute('aria-haspopup','menu');
   if(r.locked){
-   const dep=txt('🔗','small dependency');dep.title=t('required');title.prepend(dep)
+   const dep=el('span','small dependency',icon('link'));dep.title=t('required');dep.setAttribute('aria-label',dep.title);title.prepend(dep)
   }
   title.append(menu);
   const remote=inventoryMissing()?txt('—','absent'):presence(r.remote);

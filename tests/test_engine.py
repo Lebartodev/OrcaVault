@@ -104,6 +104,22 @@ class Stand(unittest.TestCase):
 
 
 class Acceptance(Stand):
+    def test_interrupted_save_is_rechecked_without_disconnect_or_duplicate_post(self):
+        self.seed([F])
+        a = self.a
+        edit(a, F, nozzle_temperature=["255"])
+        posts = len(self.server.posts)
+        a.hit = lambda step: setattr(a, "current", lambda: False) if step == "post_returned" else None
+        self.assertFalse(a.cycle("save"))
+        self.assertTrue(a.online)
+        self.assertEqual((a.s["attempt"], a.s["retry"]), (0, 0))
+        self.assertEqual(len(a.queue), 1)
+        self.assertFalse(any(e.startswith("Ошибка") for _, e, *_ in a.store.recent()))
+        a.current = lambda: True
+        self.sync(a)
+        self.assertFalse(a.queue)
+        self.assertEqual(len(self.server.posts), posts + 1)
+
     def test_idle_checks_group_until_a_change_or_failure(self):
         self.seed([F])
         a = self.a

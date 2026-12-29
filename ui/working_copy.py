@@ -39,16 +39,28 @@ def matches_setting(value, serialized):
     return isinstance(value, str) and serialized == value.replace("\n", "\\n").replace("\r", "\\r")
 
 
+def normalized_copy(previous, current, disk, parent):
+    """Orca убирает из JSON даже не отредактированные значения, совпавшие с родителем."""
+    result = previous.copy()
+    if not parent or not previous.get("inherits") or previous["inherits"] != disk.get("inherits"):
+        return result
+    for k in previous.keys() - disk.keys():
+        value = current.get(k)
+        if value is not None and matches_setting(previous[k], value) and same(value, parent.config_value(k)):
+            del result[k]
+    return result
+
+
 def window_payload(kind, previous, old, current, disk, parent):
     """Диск даёт типы и формат Orca. При гонке переносим только правки этого окна."""
     changed = {k for k in old.keys() | current.keys() if not same(old.get(k), current.get(k))}
-    result = previous.copy()
+    result = normalized_copy(previous, current, disk, parent)
     for k in changed:
         value = current.get(k)
-        if value is None or (parent and same(value, parent.config_value(k)) and k != "inherits"):
-            result.pop(k, None)
-        elif k in disk and matches_setting(disk[k], value):
+        if value is not None and k in disk and matches_setting(disk[k], value):
             result[k] = disk[k]
+        elif value is None or (parent and same(value, parent.config_value(k)) and k != "inherits"):
+            result.pop(k, None)
         elif isinstance(value, str) and re.fullmatch(r"[+-]?\d+(?:\.\d+)?%?", value):
             # Однозначный скаляр, либо известный вектор из одного значения.
             if isinstance(previous.get(k), list):
@@ -120,8 +132,19 @@ class WorkingCopies:
                 anchor = None
                 if name in bases:
                     pid, link = bases[name]
-                    if same(link["content"], before):
-                        anchor = vault, pid, link["base"]["op"]
+                    content = link["content"]
+                    origin = vault, pid, link["base"]["op"]
+                    if same(content, before):
+                        anchor = origin
+                    elif (
+                        link.get("other_window")
+                        and content
+                        and same(before, disk)
+                        and same(normalized_copy(content, current, disk, parent), disk)
+                    ):
+                        # В 0.1.0 нормализация могла оставить профиль заблокированным.
+                        save_copy(root, vault, name, content, disk, self.session, origin, normalize=True)
+                        before, anchor = content, origin
                 self.initial[name] = before, current, anchor
                 continue
             before, old, anchor = self.initial[name]
@@ -130,7 +153,7 @@ class WorkingCopies:
                     save_copy(root, vault, name, None, None, self.session, None)
                 self.initial[name] = loaded_copy(kind, disk, current, parent), current, None
                 continue
-            if same(old, current):
+            if same(old, current) and same(before, disk):
                 continue
             try:
                 payload = window_payload(kind, before, old, current, disk, parent)

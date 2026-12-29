@@ -22,6 +22,7 @@ from store import QUIET_CHECK, Store
 from transport import Offline
 
 RESELECT = "Файл изменился. Выберите копию заново"
+CONNECTION_CHANGED = "Подключение сменилось"
 
 
 def label(row):
@@ -105,9 +106,9 @@ class Client:
             self.log("Ошибка · " + message, subject, True)
 
     def inventory(self):
-        require(self.current(), "Клиент приостановлен")
+        require(self.current(), CONNECTION_CHANGED)
         db = self.moon.inventory()
-        require(self.current(), "Подключение сменилось")
+        require(self.current(), CONNECTION_CHANGED)
         return self.history(db)
 
     def history(self, db):
@@ -261,8 +262,26 @@ class Client:
             k, pid = item["key"], item["pid"]
             if ids.get(k) != pid:
                 continue
-            captured.add(k)
             link = self.links[pid]
+            if item.get("normalize"):
+                # Подтверждение Host относится только к одной версии и одному файлу.
+                # Не публикуем локальную копию поверх более свежей серверной.
+                if (
+                    link.get("other_window")
+                    and link["base"] and link["base"]["op"] == item["origin"]
+                    and pid not in last
+                    and pid not in self.pending
+                    and "replace" not in link
+                    and item["folder"] == local.get(k, {}).get("base_dir")
+                    and same(link["content"], item["before"])
+                    and same(local.get(k, {}).get("payload"), item["payload"])
+                ):
+                    link["content"] = item["payload"]
+                    link.pop("other_window")
+                    captured.add(k)
+                self.store.consumed.append((number,))
+                continue
+            captured.add(k)
             if item["payload"] is None:
                 link["other_window"] = True
                 self.store.consumed.append((number,))
@@ -366,10 +385,10 @@ class Client:
         job["attempts"] += 1
         job["status"] = "sending"
         self.commit("before_post")
-        require(self.current(), "Подключение сменилось")
+        require(self.current(), CONNECTION_CHANGED)
         self.moon.request("POST", op, row)
         self.hit("post_returned")
-        require(self.current(), "Подключение сменилось")
+        require(self.current(), CONNECTION_CHANGED)
         require(same(self.moon.request("GET", op), row), "Не совпала ревизия")
         self.hit("read_back")
 
@@ -469,7 +488,7 @@ class Client:
             db = self.moon.inventory()
             waiting = set()
             for job in self.queue.copy():
-                require(self.current(), "Подключение сменилось")
+                require(self.current(), CONNECTION_CHANGED)
                 pid = job["row"]["pid"]
                 if job in self.queue and pid not in waiting:
                     self._publish_one(job, db)
@@ -1179,7 +1198,7 @@ class Client:
                 self.log("Очистка истории", str(removed))
                 # За время очистки могли прийти новые ветви. Проверяем их до планирования замены.
                 self.reconcile()
-            require(self.current(), "Подключение сменилось")
+            require(self.current(), CONNECTION_CHANGED)
             self.stage(local)
             self.commit("stage_commit")
             if closed and not self.dirty and self.pending:
@@ -1210,6 +1229,9 @@ class Client:
             message = "Нет связи. Изменения сохранены в очереди" if self.queue else "Нет связи с Moonraker"
             self.issue("HTTP", message, repeat=True)
         except (ValueError, KeyError, TypeError, OSError) as exc:
+            if str(exc) == CONNECTION_CHANGED and not self.current():
+                # Новый снимок Host отменил старый цикл. Очередь уже записана до POST.
+                return False
             self.online = False
             self.s["retry"] = int(self.clock()) + 60
             message = str(exc) if type(exc) is ValueError else "Проверьте диск и схему ответа"

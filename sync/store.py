@@ -24,7 +24,7 @@ def copy_bases(root, vault):
     return {link["key"]: (pid, link) for pid, link in state["links"].items() if link["base"]}
 
 
-def save_copy(root, vault, name, before, payload, session, anchor):
+def save_copy(root, vault, name, before, payload, session, anchor, *, normalize=False):
     """Дописать событие, не заменяя состояние очереди, которым владеет исполнитель."""
     path = checked(root / (uid(vault) + ".sqlite"))
     if not path.is_file():
@@ -49,6 +49,8 @@ def save_copy(root, vault, name, before, payload, session, anchor):
             folder=item["folder"],
             origin=op,
         )
+        if normalize:
+            record["normalize"] = True
         db.execute("INSERT INTO copies(body) VALUES(?)", (json.dumps(record, ensure_ascii=False),))
 
 

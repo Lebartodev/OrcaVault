@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 from files import profile_path, read, write
 from package import bundle
+from store import Store
+from working_copy import window_payload
 
 from .test_engine import P
 from .test_package import PackageCase, Pages, presets
@@ -31,6 +33,72 @@ def save_in_process(data, pipe):
 
 
 class WindowCopies(PackageCase):
+    def reopen_blocked_child(self, **edits):
+        # Имитация состояния после сохранения в 0.1.0 и закрытия Orca.
+        data = self.home / "A"
+        path = profile_path(data, P, False)
+        base = read(path)
+        write(path, dict(base, sparse_infill_density="15%"))
+        self.enroll("A").close(False)
+        store = Store(data / ".orcavault", self.vault)
+        link = next(v for v in store.data["links"].values() if v["key"] == P)
+        link["other_window"] = True
+        store.commit(lambda _: None)
+        write(path, dict(base, **edits))
+
+        def loaded(*args):
+            group = presets(*args)
+            if args[1] == "process":
+                for name in ("OV Parent", "OV Child"):
+                    preset = group.find_preset(name)
+                    memory = dict(read(Path(preset.file)), sparse_infill_density="15%")
+                    preset.config_keys, preset.config_value = memory.keys, memory.get
+            return group
+
+        posted = len(self.server.posts)
+        with patch(presets.__module__ + ".presets", loaded):
+            window = self.open("A")
+        status = window.call("manual")
+        self.assertTrue(all(op.startswith("device_") for op in self.server.posts[posted:]))
+        return status
+
+    def test_normalization_recovers_blocked_copy_without_post(self):
+        result = self.reopen_blocked_child()
+        self.assertFalse(result["errors"] or result["queued"] or result["conflicts"])
+        self.assertTrue(result["pending"])
+
+    def test_normalization_cannot_clear_a_real_local_edit(self):
+        result = self.reopen_blocked_child(layer_height="0.31")
+        self.assertIn(P, result["errors"])
+        self.assertFalse(result["pending"] or result["queued"])
+
+    def test_unchanged_inherited_value_omitted_by_orca(self):
+        path = profile_path(self.home / "A", P, False)
+        base = dict(read(path), sparse_infill_density="15%")
+        write(path, base)
+        a = self.enroll("A")
+        parent = a.bundle.prints.find_preset("OV Parent")
+        parent.config_value = {"sparse_infill_density": "15%"}.get
+        for height in ("0.18", "0.22"):
+            memory = dict(base, layer_height=height)
+            disk = memory.copy()
+            del disk["sparse_infill_density"]
+            self.save_child(a, memory, disk=disk)
+            result = a.call("manual")
+            self.assertFalse(result["errors"] or result["conflicts"] or result["queued"])
+            self.assertEqual(next(r["remote"] for r in result["rows"] if r["key"] == P), disk)
+
+    def test_missing_field_needs_matching_parent_memory_and_disk_identity(self):
+        base = dict(read(profile_path(self.home / "A", P, False)), sparse_infill_density="15%")
+        current = dict(base, layer_height="0.18")
+        disk = current.copy()
+        del disk["sparse_infill_density"]
+        parent = SimpleNamespace(config_value={"sparse_infill_density": "15%"}.get)
+        unknown = SimpleNamespace(config_value=lambda _: None)
+        for written, source in ((disk, None), (disk, unknown), (current, parent),
+                                (dict(disk, inherits="Unrelated"), parent)):
+            self.assertEqual(window_payload("process", base, base, current, written, source), current)
+
     def save_child(self, window, payload, *, disk=None):
         preset = window.bundle.prints.find_preset("OV Child")
         preset.config_value, preset.config_keys = payload.get, payload.keys
