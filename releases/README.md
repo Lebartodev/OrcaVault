@@ -1,6 +1,6 @@
 # Building OrcaVault
 
-For installation, use the [latest release](https://github.com/Lebartodev/OrcaVault/releases/latest) and follow the [English](../README.md#install) or [Russian](../README.ru.md#установка) guide.
+Download the [latest release](https://github.com/Lebartodev/OrcaVault/releases/latest) and follow the [installation guide](../README.md#install).
 
 ## Local checks
 
@@ -15,7 +15,7 @@ The first command builds `dist/orcavault.py`. The second runs JavaScript checks,
 
 ## Publish a stable version
 
-1. Set `VERSION` in [ui/assets.py](../ui/assets.py). Add `releases/vX.Y.Z.md` with changes since the last release, upgrade steps, limitations and the scope of testing. Update both user guides.
+1. Set `VERSION` in [ui/assets.py](../ui/assets.py). Add `releases/vX.Y.Z.md` with changes since the last release, upgrade steps, limitations and the scope of testing. Update the [user guide](../README.md).
 2. Run the checks above, then `python -B -X utf8 tests/release.py vX.Y.Z` with the actual version. The script compares the file with a fresh bundle, validates the tag and prepares notes and a SHA-256 checksum in `dist/`.
 3. Commit the sources and notes. Push to `main` and check the [workflow result](https://github.com/Lebartodev/OrcaVault/actions/workflows/checks.yml). Test installation, upgrade and removal in an isolated OrcaSlicer configuration. Record any manual tests still outstanding.
 4. From the tested commit, run `git tag vX.Y.Z` followed by `git push origin vX.Y.Z`. **Pushing the tag publishes a release** if all checks pass. Branch pushes, pull requests and manual workflow runs only run checks.

@@ -8,7 +8,6 @@
   · <a href="#install">Install</a>
   · <a href="#limits">Limits</a>
   · <a href="https://github.com/Lebartodev/OrcaVault/releases">Releases</a>
-  · <a href="README.ru.md">Русский</a>
 </p>
 
 Tune a filament on your workshop PC, save it in OrcaSlicer and use the same settings on your laptop. Pick the printers, filaments and print profiles you want to share. OrcaVault includes required user presets and keeps a revision history in your printer’s Moonraker database.
@@ -101,6 +100,6 @@ In **History**, select two revisions to see what changed before restoring a vers
 | Parent or `base` folder error | Update every client to 0.1.4 or later. Leave both files where OrcaSlicer saved them. Select the child and click **Sync now**. |
 | Child stopped syncing after a save on 0.1.0 | Reconnect to the same vault with the new release. If **Error** remains, compare the copies before replacing either. |
 | HTTP 401 or 403 | Check server permissions, the authentication method and token expiry. Re-enter the key or token before retrying. |
-| Download returns 404 | Sign in to GitHub with an account that can access the repository and open [Releases](https://github.com/Lebartodev/OrcaVault/releases). |
+| Download returns 404 | Open [Releases](https://github.com/Lebartodev/OrcaVault/releases) and choose `orcavault.py` under **Assets** in the latest release. |
 
 [Build, test and release instructions](releases/README.md) · [GitHub Actions](https://github.com/Lebartodev/OrcaVault/actions/workflows/checks.yml)
