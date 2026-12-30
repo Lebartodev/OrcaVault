@@ -7,9 +7,9 @@ from unittest.mock import patch
 
 from files import read, write
 from presenter import service
-from presets import SYSTEM
 from scheduler import Scheduler
 
+from .fixtures import SYSTEM_KEYS
 from .stand import VaultMoon, install
 from .test_engine import D, F, P, Stand, edit, loaded
 
@@ -48,7 +48,7 @@ class Adapter(Stand):
             slot="one",
             dirty=False,
             loaded=loaded(root),
-            systems=list(SYSTEM),
+            systems=list(SYSTEM_KEYS),
             language="ru",
         )
         self.page = scope["Vault"]()

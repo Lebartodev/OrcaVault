@@ -8,7 +8,7 @@ from bridge import view as engine_view
 from client import RESELECT, label
 from files import read, scan, write
 from history import revision
-from presets import FIELDS, SYSTEM, commands, require, uid
+from presets import FIELDS, commands, require, uid
 from rules import same
 from transport import MAX_INVENTORY_WRITE, Offline, RemoteMoon
 
@@ -117,7 +117,7 @@ def describe_profiles(state, host):
             seen.add(name)
             parent = by_key.get(kind + "/" + name)
             if not parent:
-                index = kind if name == SYSTEM[kind] else kind + "/" + name
+                index = kind + "/" + name
                 base = {**host.get("bases", {}).get(index, {}), **base}
                 break
             ancestor = (parent["local"] if left else parent["remote"]) or {}
@@ -245,7 +245,10 @@ def connect(router, req, host):
         "Адрес не совпадает с активным принтером",
     )
     if not isinstance(router.moons[slot], RemoteMoon):
-        require(set(SYSTEM).issubset(host["systems"]), "Не подтверждены системные базы стенда")
+        require(
+            FIELDS.keys() <= {k.partition("/")[0] for k in host["systems"]},
+            "Не подтверждены системные базы стенда",
+        )
     router.select(slot, host["active"], mode=mode, detected=host.get("address", ""))
     client = router.active
     client.host(host["systems"], host["dirty"], host["loaded"])

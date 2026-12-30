@@ -8,9 +8,9 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from files import profile_path, read, scan, write
-from presets import SYSTEM, key, public, validate
+from presets import key, public, validate
 
-from .fixtures import fixture
+from .fixtures import SYSTEM, SYSTEM_KEYS, fixture
 from .test_engine import F as ABS
 from .test_engine import Stand, loaded
 
@@ -26,6 +26,23 @@ def make(c, name, base=False, **fields):
 
 
 class Formats(TestCase):
+    def test_create_does_not_replace_concurrent_file(self):
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "profile.json"
+            exists = Path.exists
+
+            def concurrent_create(target):
+                result = exists(target)
+                if target == path and not result:
+                    target.write_bytes(b"other writer")
+                return result
+
+            with patch.object(Path, "exists", concurrent_create), self.assertRaises(FileExistsError):
+                write(path, {"new": True}, create=True)
+            self.assertEqual(path.read_bytes(), b"other writer")
+
     def test_first_json_read_does_not_open_an_unnamed_file_for_writing(self):
         # У Orca отдельный кэш Python. Запись через дескриптор вызывает запрос без пути.
         probe = """
@@ -225,7 +242,7 @@ class Extended(Stand):
         self.seed([P])
         a, b = self.a, self.b
         for c in (a, b):
-            c.host([*SYSTEM, "process/Custom System"])
+            c.host([*SYSTEM_KEYS, "process/Custom System"])
         make(a, P, inherits="Custom System")
         self.sync(a)
         self.sync(b, closed=True)
@@ -307,7 +324,7 @@ class Extended(Stand):
         self.assertNotIn("revision 3", read(profile_path(b.root, M, False))["machine_start_gcode"])
 
     def test_multiple_parents_and_alternative_system(self):
-        systems = [*SYSTEM, "process/Другая системная база"]
+        systems = [*SYSTEM_KEYS, "process/Другая системная база"]
         make(self.a, "process/Base one", True, inherits="Другая системная база", wall_loops="4")
         make(self.a, "process/Base two", True, inherits="Base one", layer_height="0.2")
         make(self.a, P, inherits="Base two", layer_height="0.18")

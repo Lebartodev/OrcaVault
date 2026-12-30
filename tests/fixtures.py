@@ -3,8 +3,14 @@
 from uuid import uuid4
 
 from files import checked, profile_path, write
-from presets import IDS, SYSTEM, require
+from presets import IDS, require
 
+SYSTEM = {
+    "machine": "Voron 2.4 300 0.4 nozzle",
+    "process": "0.20mm Standard @Voron",
+    "filament": "Generic ABS @System",
+}
+SYSTEM_KEYS = tuple(f"{kind}/{name}" for kind, name in SYSTEM.items())
 VERSION = "2.5.4.0"
 CLIENTS = ("A", "B")
 

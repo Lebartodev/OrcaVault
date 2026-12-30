@@ -21,11 +21,10 @@ from native_runtime import (
     lock_file,
     storage_context,
 )
-from presets import SYSTEM
 from store import Store
 from transport import RemoteMoon
 
-from .fixtures import prepare
+from .fixtures import SYSTEM_KEYS, prepare
 from .simulator import initialize, stand
 from .test_engine import loaded
 
@@ -202,7 +201,7 @@ class NativeRuntime(TestCase):
             dirty=False,
             address=f"http://127.0.0.1:{self.server.server_port}",
             loaded=loaded(self.data),
-            systems=list(SYSTEM),
+            systems=list(SYSTEM_KEYS),
             language="ru",
             slot=None,
         )

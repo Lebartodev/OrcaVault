@@ -12,10 +12,9 @@ from uuid import uuid4
 
 from files import profile_path, read, write
 from native_service import NativeService
-from presets import SYSTEM
 from transport import MAX_INVENTORY_WRITE, Offline, RemoteMoon
 
-from .fixtures import prepare
+from .fixtures import SYSTEM_KEYS, prepare
 from .simulator import Handler, initialize, stand
 from .test_engine import P, edit, loaded
 
@@ -41,7 +40,7 @@ class NativeConnection(TestCase):
             dirty=False,
             loaded=loaded(self.root),
             language="ru",
-            systems=list(SYSTEM),
+            systems=list(SYSTEM_KEYS),
         )
         self.changed = False
         self.start()

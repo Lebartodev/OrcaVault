@@ -19,7 +19,6 @@ ROOT = Path("__ROOT__")
 PROFILES = Path("__PROFILES__")
 INSTALLED = "__INSTALLED__"
 PAGE = "__PAGE__"
-SYSTEM = "__SYSTEM__"
 FIELDS = "__FIELDS__"
 
 
@@ -70,10 +69,6 @@ def snapshot(addresses, *, native=False, startup=False):
         ("process", bundle.prints, "layer_height"),
         ("filament", bundle.filaments, "nozzle_temperature"),
     ):
-        system = collection.find_preset(SYSTEM[kind])
-        if system and system.is_system:
-            systems.append(kind)
-            bases[kind] = system_values(system, kind)
         dirty = dirty or collection.edited_preset().is_dirty
         for name in collection.preset_names():
             preset = collection.find_preset(name)
@@ -96,6 +91,17 @@ def snapshot(addresses, *, native=False, startup=False):
             if path.name != name + ".json" or (path.parent != folder and not base) or k in loaded:
                 continue
             loaded[k] = base
+            # Запрашиваем параметры только нужных системных родителей.
+            try:
+                parent = preset.config_value("inherits")
+            except Exception:
+                parent = None
+            if isinstance(parent, str) and parent and "/" not in parent:
+                index = kind + "/" + parent
+                if index not in bases:
+                    system = collection.find_preset(parent)
+                    if system and system.is_system:
+                        bases[index] = system_values(system, kind)
             if getattr(preset, "is_visible", True) is False:
                 hidden.append(k)
             if kind != "machine" and isinstance(flag := getattr(preset, "is_compatible", None), bool):

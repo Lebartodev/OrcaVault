@@ -12,10 +12,9 @@ from uuid import uuid4
 from client import Client
 from files import profile_path, read, write
 from history import History
-from presets import SYSTEM
 from transport import MissingItem, Offline, RemoteMoon
 
-from .fixtures import prepare
+from .fixtures import SYSTEM_KEYS, prepare
 from .simulator import initialize, stand
 
 
@@ -159,7 +158,7 @@ with moon.session():
         prepare(root, self.vault, self.server.server_port)
         moon = RemoteMoon(self.address, self.vault, writable=True)
         c = Client(root, moon)
-        c.host(SYSTEM)
+        c.host(SYSTEM_KEYS)
         selected = "process/OV Spare"
         c.enroll([selected])
         self.assertTrue(c.cycle())
@@ -200,7 +199,7 @@ with moon.session():
         root = self.home / "A"
         prepare(root, self.vault, self.server.server_port)
         client = Client(root, RemoteMoon(self.address, self.vault, writable=True))
-        client.host(SYSTEM)
+        client.host(SYSTEM_KEYS)
         key = "process/OV Spare"
         client.enroll([key])
         self.assertTrue(client.cycle())
@@ -239,7 +238,7 @@ with moon.session():
         prepare(root, self.vault, self.server.server_port)
         moon = RemoteMoon(self.address, self.vault, writable=True)
         c = Client(root, moon)
-        c.host(SYSTEM)
+        c.host(SYSTEM_KEYS)
         c.enroll(["machine/OV Machine"])
         self.server.lose_reply = True
         self.assertFalse(c.cycle())
@@ -257,10 +256,10 @@ with moon.session():
             root = self.home / name
             prepare(root, self.vault, self.server.server_port)
             c = Client(root, RemoteMoon(self.address, self.vault, writable=True))
-            c.host(SYSTEM)
+            c.host(SYSTEM_KEYS)
             c.enroll([selected])
             self.assertTrue(c.cycle(closed=True), c.errors)
-            c.host(SYSTEM, loaded={selected: False})
+            c.host(SYSTEM_KEYS, loaded={selected: False})
             self.assertTrue(c.cycle(), c.errors)
             clients.append(c)
         self.server.offline = True

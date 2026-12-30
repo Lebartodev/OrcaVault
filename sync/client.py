@@ -8,7 +8,6 @@ from files import checked, profile_path, read, scan, write
 from history import DELETED, LIMITS, History, check, cleanup, revision
 from presets import (
     IDS,
-    SYSTEM,
     commands,
     digest,
     key,
@@ -49,8 +48,6 @@ def dependencies(entries, systems):
         parent = item["payload"].get("inherits", "")
         if system_parent(kind, parent, systems):
             graph[k] = []
-        elif parent == SYSTEM[kind]:
-            graph[k] = ["system/" + kind]
         else:
             graph[k] = [key(kind, parent)]
     return graph

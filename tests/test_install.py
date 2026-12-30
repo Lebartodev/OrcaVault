@@ -11,10 +11,9 @@ from uuid import uuid4
 import manage
 from files import profile_dir, profile_path, read, scan, write
 from presenter import service
-from presets import SYSTEM
 from transport import RemoteMoon
 
-from .fixtures import fixture, prepare
+from .fixtures import SYSTEM, fixture, prepare
 from .simulator import initialize, stand
 
 NAME = "Деталь 0.18 (ABS)"

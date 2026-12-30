@@ -2,7 +2,7 @@
 
 from uuid import UUID, uuid4, uuid5
 
-from presets import SYSTEM, digest, key, require, uid, validate
+from presets import IDS, digest, key, require, uid, validate
 from rules import ancestors, common_base, frontier, merge, same
 
 LIMITS = (10, 25, 50, 100, 0)
@@ -32,7 +32,7 @@ def revision(vault, pid, device, at, event, kind, payload, parents=(), dep=None,
         payload=payload,
         dep=dep,
         folder=folder,
-        orca="2.5.4",
+        orca=None,  # Версия приложения неизвестна. Версия JSON относится к профилю.
     )
     if event == "merge" or (device == "merge" and len(refs) == 2):
         # Совпадающие решения двух клиентов дают один и тот же ключ и один и тот же JSON.
@@ -75,10 +75,7 @@ def check(row, vault, op):
     else:
         require(validate(row["kind"], row["payload"]) == k, "Несовпадение имени")
         if row["dep"]:
-            require(
-                row["payload"].get("inherits") and row["payload"]["inherits"] != SYSTEM[row["kind"]],
-                "Лишняя зависимость",
-            )
+            require(row["payload"].get("inherits"), "Лишняя зависимость")
             uid(row["dep"])
 
 
@@ -112,7 +109,7 @@ def check_boundary(marker, vault, op):
     if marker["event"] in DELETED:
         require(
             marker["parents"]
-            and marker["kind"] in SYSTEM
+            and marker["kind"] in IDS
             and type(marker["folder"]) is bool
             and type(marker["at"]) is int,
             "Повреждена запись удаления",

@@ -4,10 +4,10 @@ import time
 
 from client import Client
 from files import profile_path, read, write
-from presets import SYSTEM, require
+from presets import require
 from scheduler import Scheduler
 
-from .fixtures import fixture
+from .fixtures import SYSTEM_KEYS, fixture
 
 
 def seed(work, moon):
@@ -26,7 +26,7 @@ def seed(work, moon):
     router = Scheduler(root, {"one": moon}, clock=lambda: past)
     router.select("one", "OV Machine")
     a = router.active
-    a.host(SYSTEM)
+    a.host(SYSTEM_KEYS)
     a.enroll(["machine/OV Machine", "process/OV Child", "filament/OV ABS", "process/OV Spare"])
     require(a.cycle("enable"), "Ошибка подготовки профилей")
     past += 1200
@@ -39,7 +39,7 @@ def seed(work, moon):
     past += 600
     bmoon = type(moon)(work, moon.vault, moon.port, "B")
     b = Client(other, bmoon, clock=lambda: past)
-    b.host(SYSTEM)
+    b.host(SYSTEM_KEYS)
     write(
         profile_path(other, "process/OV Draft", False),
         fixture("process", "OV Draft", layer_height="0.28", wall_loops="2"),

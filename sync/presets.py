@@ -1,4 +1,4 @@
-"""Правила обмена обычными пользовательскими JSON OrcaSlicer 2.5.4."""
+"""Правила обмена обычными пользовательскими JSON OrcaSlicer."""
 
 import hashlib
 import json
@@ -6,11 +6,6 @@ import math
 import re
 from uuid import UUID
 
-SYSTEM = {
-    "machine": "Voron 2.4 300 0.4 nozzle",
-    "process": "0.20mm Standard @Voron",
-    "filament": "Generic ABS @System",
-}
 IDS = {"machine": "printer_settings_id", "process": "print_settings_id", "filament": "filament_settings_id"}
 # Поля, для которых дополнительно запрашиваются значения из системной базы Host.
 FIELDS = {
@@ -93,7 +88,7 @@ def uid(value):
 
 def key(kind, name):
     require(
-        kind in SYSTEM
+        kind in IDS
         and isinstance(name, str)
         and 0 < len(name) <= 180
         and name == name.strip()
@@ -139,7 +134,7 @@ def commands(payload):
 
 
 def system_parent(kind, name, systems):
-    return not name or (name == SYSTEM[kind] and kind in systems) or kind + "/" + name in systems
+    return not name or kind + "/" + name in systems
 
 
 def _scalar(value):

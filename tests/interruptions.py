@@ -10,10 +10,10 @@ from uuid import uuid4
 from client import Client
 from files import profile_path, scan
 from history import History, revision
-from presets import SYSTEM, require
+from presets import require
 from transport import Moon
 
-from .fixtures import prepare
+from .fixtures import SYSTEM_KEYS, prepare
 from .simulator import initialize, stand
 
 F = "filament/OV ABS"
@@ -47,7 +47,7 @@ SCENARIOS = {
 
 def open_client(root, moon, hit=lambda _: None):
     c = Client(root, moon, clock=lambda: NOW, hit=hit)
-    c.host(SYSTEM, loaded={k: rec["base_dir"] for k, rec in scan(root)[0].items()})
+    c.host(SYSTEM_KEYS, loaded={k: rec["base_dir"] for k, rec in scan(root)[0].items()})
     return c
 
 

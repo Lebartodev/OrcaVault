@@ -5,8 +5,8 @@ from unittest.mock import patch
 from client import Client
 from files import profile_path, read, scan, write
 from finish import finish_pending
-from presets import SYSTEM
 
+from .fixtures import SYSTEM_KEYS
 from .test_engine import D, F, M, P, Stand, edit, loaded
 
 
@@ -117,7 +117,7 @@ class Finish(Stand):
         identity = dict(device=self.b.device, account="default")
         write(marker, identity)
         b = Client(root, self.moon, clock=lambda: self.now)
-        b.host(SYSTEM, loaded=loaded(root))
+        b.host(SYSTEM_KEYS, loaded=loaded(root))
         b.enroll([P])
         self.sync(b)
         write(marker, dict(identity, device=self.a.device))
@@ -175,7 +175,7 @@ class NativeRecovery(Stand):
 
     def start_native(self):
         client = Client(self.root, self.moon, clock=lambda: self.now)
-        client.host(SYSTEM, loaded=loaded(self.root))
+        client.host(SYSTEM_KEYS, loaded=loaded(self.root))
         with (
             patch("client.write", side_effect=AssertionError("Запись при открытой Orca")),
             patch.object(client, "retire_file", side_effect=AssertionError("Удаление при открытой Orca")),

@@ -9,6 +9,7 @@ from assets import VERSION
 from files import read, scan, write
 from history import revision
 from package import bundle
+from presets import digest
 from store import Store
 from transport import RemoteMoon
 
@@ -41,6 +42,10 @@ class NativeUpgrade(TestCase):
         old = dict(local, nozzle_temperature=["249"])
         base = revision(vault, pid, device, 1780000000, "save", "filament", old)
         change = revision(vault, pid, device, 1780000001, "save", "filament", local, [base])
+        for row in (base, change):
+            row["orca"] = "2.5.4"
+            del row["checksum"]
+            row["checksum"] = digest(row)
         moon = RemoteMoon(address, vault, writable=True)
         moon.put(base["op"], base)
         store = Store(root, vault)

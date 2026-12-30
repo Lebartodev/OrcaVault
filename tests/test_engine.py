@@ -10,10 +10,9 @@ from uuid import uuid4
 from client import Client
 from files import profile_path, read, scan, write
 from history import History, revision
-from presets import SYSTEM
 from transport import Moon
 
-from .fixtures import fixture, prepare
+from .fixtures import SYSTEM_KEYS, fixture, prepare
 from .simulator import initialize, stand
 
 F, M, P, D = "filament/OV ABS", "machine/OV Machine", "process/OV Child", "process/OV Parent"
@@ -31,7 +30,7 @@ def edit(c, k, **changes):
 
 def parallel(root, vault, port, barrier, now, merge_pid):
     c = Client(root, Moon(root.parent, vault, port), clock=lambda: now)
-    c.host(SYSTEM, loaded=loaded(root))
+    c.host(SYSTEM_KEYS, loaded=loaded(root))
     if merge_pid:
         row, conflict = c.inventory().combine(merge_pid)
         if conflict:
@@ -58,7 +57,7 @@ class Stand(unittest.TestCase):
 
     def client(self, name):
         c = Client(self.home / name, self.moon, clock=lambda: self.now)
-        c.host(SYSTEM, loaded=loaded(c.root))
+        c.host(SYSTEM_KEYS, loaded=loaded(c.root))
         return c
 
     def sync(self, c, **options):
@@ -468,21 +467,21 @@ class Acceptance(Stand):
         a, b = self.a, self.b
         edit(b, F, nozzle_temperature=["254"])
         self.sync(b)
-        a.host(SYSTEM, True)
+        a.host(SYSTEM_KEYS, True)
         self.sync(a)
         self.assertFalse(a.pending)
         self.assertIn(F, a.errors)
-        a.host(SYSTEM, False)
+        a.host(SYSTEM_KEYS, False)
         self.sync(a)
         self.assertTrue(a.pending)
         self.assertEqual(scan(a.root)[0][F]["payload"]["nozzle_temperature"], ["250"])
         a = self.restart(a)
         edit(b, F, nozzle_temperature=["258"])
         self.sync(b)
-        a.host(SYSTEM, True)
+        a.host(SYSTEM_KEYS, True)
         self.sync(a)
         edit(a, F, filament_flow_ratio=["0.97"])
-        a.host(SYSTEM, False)
+        a.host(SYSTEM_KEYS, False)
         self.sync(a)
         a = self.restart(a)
         data = scan(a.root)[0][F]["payload"]
@@ -492,7 +491,7 @@ class Acceptance(Stand):
         self.seed()
         a, b = self.a, self.b
         edit(a, D, inherits="OV Child")
-        a.host(["machine", "process"])
+        a.host([k for k in SYSTEM_KEYS if not k.startswith("filament/")])
         self.sync(a)
         self.assertTrue({D, P, F} <= a.errors.keys())
         self.assertEqual(len(a.h.rows), 4)
@@ -704,7 +703,7 @@ class Routing(Stand):
         router = Scheduler(self.a.root, {"one": self.moon, "two": second}, clock=lambda: self.now)
         router.select("one", "OV Machine")
         c = router.active
-        c.host(SYSTEM)
+        c.host(SYSTEM_KEYS)
         c.enroll([F])
         self.sync(c)
         edit(c, F, nozzle_temperature=["256"])
@@ -713,7 +712,7 @@ class Routing(Stand):
         self.assertEqual(len(c.queue), 1)
         self.assertFalse(c.current())
         nxt = router.active
-        nxt.host(SYSTEM)
+        nxt.host(SYSTEM_KEYS)
         nxt.enroll([P])
         self.sync(nxt)
         self.assertEqual(set(nxt.by_key()), {P, D})

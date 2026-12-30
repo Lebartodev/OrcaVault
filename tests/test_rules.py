@@ -4,10 +4,21 @@ from uuid import uuid4
 from history import History, revision
 from rules import common_base, frontier, merge, order
 
-from .fixtures import fixture
+from .fixtures import SYSTEM, fixture
 
 
 class ThreeWay(unittest.TestCase):
+    def test_parent_classification_depends_on_loaded_presets(self):
+        from client import dependencies
+
+        payload = fixture("filament", "Child", inherits=SYSTEM["filament"])
+        entries = {"filament/Child": {"payload": payload}}
+        parent = "filament/" + SYSTEM["filament"]
+        self.assertEqual(dependencies(entries, []), {"filament/Child": [parent]})
+        self.assertEqual(dependencies(entries, [parent]), {"filament/Child": []})
+        row = revision(uuid4().hex, uuid4().hex, "device", 1, "save", "filament", payload, dep=uuid4().hex)
+        self.assertIsNone(row["orca"])
+
     def test_parent_name_and_id_are_one_choice(self):
         vault, pid = uuid4().hex, uuid4().hex
         rows = {}

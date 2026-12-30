@@ -12,10 +12,9 @@ from assets import HERE, page
 from files import profile_dir, profile_path, read, scan, write
 from history import revision
 from presenter import execute, service, transfer
-from presets import SYSTEM
 from scheduler import Scheduler
 
-from .fixtures import fixture, prepare
+from .fixtures import SYSTEM, SYSTEM_KEYS, fixture, prepare
 from .simulator import initialize
 from .stand import connection, install
 
@@ -25,10 +24,10 @@ def host(root, printer="OV Machine", slot="one"):
         active=printer,
         slot=slot,
         dirty=False,
-        systems=list(SYSTEM),
+        systems=list(SYSTEM_KEYS),
         loaded={k: rec["base_dir"] for k, rec in scan(root)[0].items()},
         language="en_US",
-        bases={"process": {"layer_height": "0.2", "wall_loops": "3"}},
+        bases={"process/" + SYSTEM["process"]: {"layer_height": "0.2", "wall_loops": "3"}},
     )
 
 

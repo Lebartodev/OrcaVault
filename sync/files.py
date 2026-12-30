@@ -5,7 +5,7 @@ import os
 import re
 from uuid import uuid4
 
-from presets import SYSTEM, digest, key, public, require
+from presets import IDS, digest, key, public, require
 
 MAX_FILE = 16 * 1024 * 1024
 
@@ -44,7 +44,11 @@ def write(path, value, *, create=False, hit=lambda _: None, expected=None, max_b
         hit("file_verified")
         if create:
             require(not path.exists(), "Файл уже существует")
-            temp.rename(path)  # Windows откажет, если цель уже существует.
+            if os.name == "nt":
+                temp.rename(path)
+            else:
+                # На POSIX rename перезапишет цель, появившуюся после проверки.
+                os.link(temp, path)
         else:
             if expected is not None:
                 require(digest(read(path)) == expected, "Исходный файл изменился")
@@ -78,7 +82,7 @@ def profile_path(root, k, base_dir):
 
 def _profile_files(root):
     user = profile_dir(root)
-    for kind in SYSTEM:
+    for kind in IDS:
         folder = checked(user / kind)
         for directory in (folder, checked(folder / "base")):
             for path in directory.glob("*.json"):

@@ -14,10 +14,9 @@ from uuid import uuid4
 from assets import VERSION
 from files import profile_path, read, write
 from package import build, bundle
-from presets import SYSTEM
 from store import Store
 
-from .fixtures import fixture, prepare
+from .fixtures import SYSTEM, fixture, prepare
 from .simulator import initialize, stand
 from .test_engine import ALL, D, P
 
@@ -328,6 +327,8 @@ class NativePackage(PackageCase):
         self.assertEqual(meta["tool"]["orcaslicer"]["plugin"]["version"], VERSION)
         self.assertEqual(meta["dependencies"], [])
         self.assertNotIn(str(Path.cwd()), self.code)
+        for name in SYSTEM.values():
+            self.assertNotIn(name, self.code)
         self.assertEqual(bundle(), self.code)
         app = self.open("A")
         self.assertEqual(app.rights, [{"threading": True}])
@@ -345,7 +346,7 @@ class NativePackage(PackageCase):
         self.assertEqual((dist / "cloud" / VERSION / "orcavault_win_x86_64.py").read_bytes(), local)
 
     def test_cloud_install_reads_only_signed_in_profiles_and_resumes_queue(self):
-        account = "3944bcbb-7648-4c36-822b-78bcaa711a44"
+        account = str(uuid4())
         data = self.home / "A"
         root = data / ".orcavault"
         profiles = data / "user/default"
@@ -518,10 +519,16 @@ class NativePackage(PackageCase):
     def test_update_preserves_offline_save_and_publishes_it_once(self):
         self.check_update()
 
-    def check_update(self, **options):
+    def check_update(self, previous=None, **options):
         root = self.home / "A/.orcavault"
-        # Меняем только версию пакета, чтобы проверить повторную инициализацию на той же схеме.
-        with patch.object(self, "source", self.code.replace(VERSION, "0.9.9")):
+        # Для отдельной приёмки можно передать исходный файл предыдущего релиза.
+        if previous is None:
+            previous = self.code.replace(VERSION, "0.9.9")
+        head = previous.split("# ///\n", 1)[0].splitlines()[1:]
+        meta = tomllib.loads("\n".join(line.removeprefix("# ") for line in head))
+        previous_version = meta["tool"]["orcaslicer"]["plugin"]["version"]
+        self.assertNotEqual(previous_version, VERSION)
+        with patch.object(self, "source", previous):
             old = self.enroll("A", **options)
         before = old.call("prefs", lang="ru", theme="dark")
         self.server.offline = True
@@ -529,7 +536,7 @@ class NativePackage(PackageCase):
         write(child, dict(read(child), layer_height="0.19"))
         self.assertEqual(old.call("manual")["queued"], 1)
         old.close(exiting=False)
-        self.assertEqual(read(root / "installation.json")["version"], "0.9.9")
+        self.assertEqual(read(root / "installation.json")["version"], previous_version)
         queue = Store(root, self.vault).data["queue"]
         self.server.posts.clear()
 

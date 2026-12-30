@@ -11,10 +11,9 @@ from client import Client
 from files import profile_path, read, write
 from history import DAYS30, revision
 from presenter import ConnectedMoon, apply_request, view
-from presets import SYSTEM
 from transport import RemoteMoon
 
-from .fixtures import fixture, prepare
+from .fixtures import SYSTEM, SYSTEM_KEYS, fixture, prepare
 from .simulator import initialize, stand
 from .test_engine import F, Stand, edit, loaded
 
@@ -37,7 +36,7 @@ class RemoteHistory(Stand):
         device = read(root / ".ov-stage-b")["device"]
         moon = ConnectedMoon(self.url, self.vault, device)
         c = Client(root, moon, clock=lambda: self.now)
-        c.host(SYSTEM, loaded=loaded(root))
+        c.host(SYSTEM_KEYS, loaded=loaded(root))
         return c
 
     def submit(self, state, action, *, confirmed=True, **args):
@@ -92,7 +91,7 @@ class RemoteHistory(Stand):
                 profile_path(self.a.root, "filament/" + name, False),
                 dict(old, name=name, filament_settings_id=[name]),
             )
-        self.a.host(SYSTEM, loaded=loaded(self.a.root))
+        self.a.host(SYSTEM_KEYS, loaded=loaded(self.a.root))
         self.sync(self.a)
         return view(self.a, 1, {})
 
@@ -137,10 +136,10 @@ class RemoteHistory(Stand):
 
         rejected(state)
         profile_path(self.a.root, "filament/Two", False).unlink()
-        self.a.host(SYSTEM, loaded={})
+        self.a.host(SYSTEM_KEYS, loaded={})
         self.sync(self.a)
         rejected(view(self.a, 1, {}))
-        self.a.host(SYSTEM, loaded=loaded(self.a.root))
+        self.a.host(SYSTEM_KEYS, loaded=loaded(self.a.root))
         self.sync(self.a)
         stale = view(self.a, 1, {})
         edit(self.a, target, pressure_advance=["0.041"])

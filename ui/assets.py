@@ -4,11 +4,11 @@ import json
 from pathlib import Path
 
 from files import read
-from presets import FIELDS, SYSTEM
+from presets import FIELDS
 
 HERE = Path(__file__).resolve().parent
 PLUGIN = "orca_plugins/orcavault"
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 
 
 def page():
@@ -28,7 +28,7 @@ def page():
 def render_plugin(root, profiles, *, installed=False):
     code = (HERE / "adapter.py").read_text(encoding="utf-8")
     code = code.replace("__VERSION__", VERSION)
-    code = code.replace('"__ROOT__"', repr(root.as_posix())).replace('"__SYSTEM__"', repr(SYSTEM))
+    code = code.replace('"__ROOT__"', repr(root.as_posix()))
     code = code.replace('"__PROFILES__"', repr(profiles.as_posix())).replace(
         '"__INSTALLED__"', repr(installed)
     )

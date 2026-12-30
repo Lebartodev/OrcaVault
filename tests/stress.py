@@ -13,10 +13,9 @@ from uuid import uuid4
 
 from client import Client
 from files import profile_path, read, scan, write
-from presets import SYSTEM
 from transport import RemoteMoon
 
-from .fixtures import fixture
+from .fixtures import SYSTEM_KEYS, fixture
 from .simulator import initialize, stand
 
 
@@ -29,7 +28,7 @@ def open_client(root, moon):
     c = Client(root, moon)
     records, bad = scan(root)
     check(not bad, bad)
-    c.host(SYSTEM, loaded={k: v["base_dir"] for k, v in records.items()})
+    c.host(SYSTEM_KEYS, loaded={k: v["base_dir"] for k, v in records.items()})
     return c
 
 
