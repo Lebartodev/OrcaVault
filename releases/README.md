@@ -4,7 +4,7 @@ For installation, use the [latest release](https://github.com/Lebartodev/OrcaVau
 
 ## Local checks
 
-Use CPython 3.12.14 and Node.js 24.22.1, the versions pinned in [GitHub Actions](../.github/workflows/checks.yml). Run these commands from the repository root with `python` and `node` on PATH. The plugin and portable checks require no third-party packages.
+Use CPython 3.12 and Node.js 24.22.1. The Linux runner pins Python 3.12.14 and the Windows runner pins 3.12.10, the available Windows build in [GitHub Actions](../.github/workflows/checks.yml). Run these commands from the repository root with `python` and `node` on PATH. The plugin and portable checks require no third-party packages.
 
 ```sh
 python -B -X utf8 ui/build.py
